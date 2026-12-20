@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chat Export for ChatGPT",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "description": "Independent export tool for ChatGPT conversations: PDF, Markdown, Word, HTML and text. Not affiliated with OpenAI.",
   "permissions": [
     "activeTab",
