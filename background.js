@@ -90,7 +90,7 @@ async function ensureContentScript(tabId) {
   try {
     await Ext.scripting.executeScript({
       target: { tabId },
-      files: ['shared/browser-api.js', 'lib/dompurify.min.js', 'content/history-loader.js', 'content/content.js'],
+      files: ['shared/browser-api.js', 'lib/dompurify.min.js', 'content/history-loader.js', 'content/tasks.js', 'content/interactive.js', 'content/content.js'],
     });
   } catch (_) {}
 }

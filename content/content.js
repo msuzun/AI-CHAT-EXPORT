@@ -288,77 +288,41 @@
     return div.innerHTML;
   }
 
-  function inferRoleFromNode(node) {
-    if (!node) return 'assistant';
-    const holder = node.closest?.('[data-message-author-role], [data-role], article, [class*="message"], [class*="Message"]') || node.parentElement;
-    const explicit =
-      holder?.getAttribute?.('data-message-author-role') ||
-      holder?.getAttribute?.('data-role') ||
-      holder?.querySelector?.('[data-message-author-role]')?.getAttribute?.('data-message-author-role');
-    if (explicit === 'user') return 'user';
-    const cls = `${holder?.className || ''}`.toLowerCase();
-    if (cls.includes('user')) return 'user';
-    return 'assistant';
-  }
+  const authorSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
+  const userSelector = '[data-message-author-role="user"], [data-turn="user"], [data-role="user"], [data-testid="user-message"]';
+  const turnSelector = [
+    '[data-turn="user"]', '[data-turn="assistant"]', '[data-turn-id]',
+    '[data-testid^="conversation-turn-"]:not([data-testid^="conversation-turn-content"])',
+  ].join(',');
+  const messageSelector = [
+    turnSelector, authorSelector, '[data-role="user"]', '[data-role="assistant"]',
+    '[data-testid="user-message"]', '[data-testid="assistant-message"]', '[data-message-id]',
+  ].join(',');
 
-  function scoreMessages(messages) {
-    const list = Array.isArray(messages) ? messages : [];
-    let textLen = 0;
-    let richCount = 0;
-    for (const m of list) {
-      const div = document.createElement('div');
-      div.replaceChildren(DOMPurify.sanitize(m?.html || '', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-      const txt = (div.textContent || '').replace(/\s+/g, ' ').trim();
-      textLen += txt.length;
-      if (div.querySelector('img, picture, video, canvas, math, table, pre, code, ul, ol, li, blockquote')) {
-        richCount += 1;
+  function getMessageBlocks() {
+    const root = document.querySelector('main') || document;
+    // A turn can be a section, div or article. Take the outer container once so
+    // nested role markers and sibling file cards stay part of the same turn.
+    const containers = new Set();
+    for (const marker of root.querySelectorAll(messageSelector)) {
+      if (marker.closest('nav, aside, form') || marker.parentElement?.closest(messageSelector)) continue;
+      containers.add(marker.matches(turnSelector) ? marker : marker.closest('article') || marker);
+    }
+    if (!containers.size) {
+      for (const node of root.querySelectorAll('article, [class*="ConversationItem"]')) {
+        if (!node.closest('nav, aside, form') && !node.parentElement?.closest('article, [class*="ConversationItem"]')) containers.add(node);
       }
     }
-    return { count: list.length, textLen, richCount, total: textLen + richCount * 80 + list.length * 20 };
-  }
-
-  function isWeakExtraction(messages) {
-    const s = scoreMessages(messages);
-    if (!s.count) return true;
-    if (s.count === 1 && s.textLen < 40 && s.richCount === 0) return true;
-    return s.total < 90;
-  }
-
-  async function extractChatGPTFallback() {
-    const candidates = Array.from(
-      document.querySelectorAll(
-        [
-          '[data-message-content]',
-          '[data-testid*="conversation-turn-content"]',
-          'article [class*="markdown"]',
-          'article .markdown',
-          '[class*="ConversationItem"] [class*="markdown"]',
-          '[class*="prose"]',
-        ].join(',')
-      )
-    );
-
-    const out = [];
-    const seen = new Set();
-
-    for (const content of candidates) {
-      if (!hasMeaningfulNodeContent(content)) continue;
-      const rawHtml = await serializeWithImages(content);
-      const html = sanitizeExtractedHtml(rawHtml);
-      if (!hasMeaningfulHtmlContent(html)) continue;
-
-      const key = ((content.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 240) + '|' + html.length).toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      out.push({
-        role: inferRoleFromNode(content),
-        html,
-        timestamp: extractTimestampFromElement(content) || extractTimestampFromElement(content.parentElement),
-      });
+    const blocks = [];
+    for (const turn of containers) {
+      const authors = turn.matches(authorSelector) ? [turn] : turn.querySelectorAll(authorSelector);
+      if (authors.length > 1) {
+        for (const block of authors) blocks.push({ block, extractionRoot: block, turn });
+      } else {
+        blocks.push({ block: authors[0] || turn, extractionRoot: turn, turn });
+      }
     }
-
-    return out;
+    return blocks;
   }
 
   function pickFirstMeaningful(root, selectors) {
@@ -387,21 +351,23 @@
   }
 
   let sessionToken = '';
-  async function chatGptFetch(path) {
+  async function chatGptFetch(path, signal) {
     const request = () => fetch(path, {
-      credentials: 'include', signal: AbortSignal.timeout(12000),
+      credentials: 'include', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
       headers: { Accept: 'application/json', ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}) },
     });
     let response = await request();
     if (response.status === 401 && !sessionToken) {
-      const session = await fetch('/api/auth/session', { credentials: 'include', signal: AbortSignal.timeout(8000) });
-      if (session.ok) sessionToken = (await session.json()).accessToken || '';
+      const session = await fetch('/api/auth/session', { credentials: 'include', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+      const token = session.ok ? (await session.json()).accessToken : '';
+      signal.throwIfAborted();
+      sessionToken = token || '';
       if (sessionToken) response = await request();
     }
     return response;
   }
 
-  async function fetchChatGptAsset(assetPointer, mimeType) {
+  async function fetchChatGptAsset(assetPointer, mimeType, signal) {
     const rawPointer = String(assetPointer?.url || assetPointer || '').trim();
     if (/^https?:\/\//i.test(rawPointer)) return await imageToBase64(rawPointer);
     const fileId = rawPointer.replace(/^(?:file-service|sediment):\/\//, '').trim();
@@ -412,7 +378,7 @@
     ];
     for (const endpoint of endpoints) {
       try {
-        const response = await chatGptFetch(endpoint);
+        const response = await chatGptFetch(endpoint, signal);
         if (!response.ok) continue;
         const contentType = response.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
@@ -443,29 +409,32 @@
       if (node.message) path.push(node.message);
       nodeId = node.parent;
     }
-    return path.reverse();
+    // A missing parent or a cycle leaves an incomplete suffix of the active branch.
+    return nodeId === null ? path.reverse() : [];
   }
 
-  async function extractChatGptApiMedia() {
-    const match = location.pathname.match(/\/c\/([a-z0-9-]+)/i);
-    if (!match) return [];
+  async function extractChatGptApiMedia(conversationId, signal) {
+    if (!conversationId) return [];
     try {
-      const response = await chatGptFetch(`/backend-api/conversation/${encodeURIComponent(match[1])}`);
+      const response = await chatGptFetch(`/backend-api/conversation/${encodeURIComponent(conversationId)}`, signal);
       if (!response.ok) return [];
       const conversation = await response.json();
+      if ([conversation.id, conversation.conversation_id].some((id) => id && id !== conversationId)) return [];
       const path = getConversationPath(conversation.mapping, conversation.current_node);
       const result = [];
       for (const message of path) {
+        signal.throwIfAborted();
         const role = message?.author?.role;
         if (!['user', 'assistant', 'tool'].includes(role) || message.metadata?.is_visually_hidden_from_conversation) continue;
         if (role === 'assistant' && (message.recipient && message.recipient !== 'all' || message.channel === 'analysis')) continue;
+        if (message.status === 'in_progress') return [];
         const media = [];
         const parts = Array.isArray(message?.content?.parts) ? message.content.parts : [];
         for (const part of parts) {
           if (!part || typeof part !== 'object') continue;
           if (part.content_type === 'image_asset_pointer' || part.asset_pointer || part.image_url || part.url) {
             const pointer = part.asset_pointer || part.image_url || part.url;
-            const dataUrl = await fetchChatGptAsset(pointer, part.mime_type || 'image/png');
+            const dataUrl = await fetchChatGptAsset(pointer, part.mime_type || 'image/png', signal);
             if (dataUrl) media.push({ type: 'image', dataUrl, name: part.name || 'ChatGPT gorseli' });
           }
         }
@@ -475,7 +444,7 @@
           const mimeType = attachment.mime_type || attachment.content_type || '';
           const pointer = attachment.id || attachment.file_id || attachment.asset_pointer || '';
           if (mimeType.startsWith('image/') && pointer) {
-            const dataUrl = await fetchChatGptAsset(pointer, mimeType);
+            const dataUrl = await fetchChatGptAsset(pointer, mimeType, signal);
             if (dataUrl) {
               media.push({ type: 'image', dataUrl, name });
               continue;
@@ -494,8 +463,7 @@
     }
   }
 
-  async function mergeChatGptApiMedia(messages) {
-    const apiMessages = await extractChatGptApiMedia();
+  function mergeChatGptApiMedia(messages, apiMessages) {
     if (!apiMessages.length) return messages;
     const used = new Set();
     // Match identity, never position: virtualized DOM may contain only the last turns.
@@ -506,7 +474,8 @@
           if (m.role !== apiMessage.role || used.has(m)) return false;
           const probe = document.createElement('div'); probe.replaceChildren(DOMPurify.sanitize(m.html, { RETURN_DOM_FRAGMENT: true }));
           const text = probe.textContent.trim();
-          return text && (text === apiMessage.text.trim() || text.length > 40 && apiMessage.text.startsWith(text));
+          return m._visibleText === apiMessage.text.trim() ||
+            text && (text === apiMessage.text.trim() || text.length > 40 && apiMessage.text.startsWith(text));
         });
         if (candidates.length === 1) message = candidates[0];
       }
@@ -514,7 +483,8 @@
       message = message || { id: apiMessage.id, role: apiMessage.role, html: '', timestamp: apiMessage.timestamp };
       const holder = document.createElement('div');
       holder.replaceChildren(DOMPurify.sanitize(message.html || '', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-      if (apiMessage.text && (apiMessage.role === 'user' || !holder.textContent.trim())) {
+      const interactive = holder.querySelector('[data-export-interactive]');
+      if (apiMessage.text && !interactive && (apiMessage.role === 'user' || !holder.textContent.trim())) {
         const media = Array.from(holder.querySelectorAll('img,[data-export-attachment]')).map((el) => el.cloneNode(true));
         holder.replaceChildren();
         const text = document.createElement('div');
@@ -523,9 +493,9 @@
         holder.append(text, ...media);
       }
       const apiImages = apiMessage.media.filter((media) => media.type === 'image');
-      if (apiImages.length >= holder.querySelectorAll('img:not([data-export-canvas-image]):not([data-export-svg-image])').length && apiImages.length) {
-        holder.querySelectorAll('img:not([data-export-canvas-image]):not([data-export-svg-image])').forEach((img) => img.remove());
-      }
+      // Keep slide illustrations in their original panels when API assets arrive.
+      const replaceable = holder.querySelectorAll('img:not([data-export-canvas-image]):not([data-export-svg-image])');
+      if (apiImages.length && apiImages.length >= replaceable.length && !interactive) replaceable.forEach((img) => img.remove());
       const seenImages = new Set(Array.from(holder.querySelectorAll('img')).map((img) => img.src));
       const mediaBlock = document.createElement('div');
       mediaBlock.setAttribute('data-export-api-media', 'true');
@@ -568,6 +538,15 @@
     const clone = node.cloneNode(true);
     const sourceElements = Array.from(node.querySelectorAll('*'));
     const cloneElements = Array.from(clone.querySelectorAll('*'));
+    const copies = new Map();
+    if (node.querySelector(ChatGPTInteractive.selector)) {
+      copies.set(node, clone);
+      sourceElements.forEach((source, index) => copies.set(source, cloneElements[index]));
+    }
+    function replaceMedia(source, element, replacement) {
+      element.replaceWith(replacement);
+      if (copies.size) copies.set(source, replacement);
+    }
     const sourceImgs = Array.from(node.querySelectorAll('img'));
     const cloneImgs = Array.from(clone.querySelectorAll('img'));
     const count = Math.min(sourceImgs.length, cloneImgs.length);
@@ -585,10 +564,10 @@
           cloneImg.removeAttribute('width');
           cloneImg.removeAttribute('height');
         } else {
-          cloneImg.replaceWith(makeMediaPlaceholder(srcImg, 'Gorsel'));
+          replaceMedia(srcImg, cloneImg, makeMediaPlaceholder(srcImg, 'Gorsel'));
         }
       } catch (_) {
-        cloneImg.replaceWith(makeMediaPlaceholder(srcImg, 'Gorsel'));
+        replaceMedia(srcImg, cloneImg, makeMediaPlaceholder(srcImg, 'Gorsel'));
       }
     }
 
@@ -601,9 +580,9 @@
         image.src = dataUrl;
         image.alt = sourceCanvases[i].getAttribute('aria-label') || 'Belge veya gorsel onizlemesi';
         image.setAttribute('data-export-canvas-image', 'true');
-        cloneCanvases[i].replaceWith(image);
+        replaceMedia(sourceCanvases[i], cloneCanvases[i], image);
       } else {
-        cloneCanvases[i].replaceWith(makeMediaPlaceholder(sourceCanvases[i], 'Belge onizlemesi'));
+        replaceMedia(sourceCanvases[i], cloneCanvases[i], makeMediaPlaceholder(sourceCanvases[i], 'Belge onizlemesi'));
       }
     }
 
@@ -616,7 +595,7 @@
       image.src = dataUrl;
       image.alt = sourceSvgs[i].getAttribute('aria-label') || 'Diyagram';
       image.setAttribute('data-export-svg-image', 'true');
-      cloneSvgs[i].replaceWith(image);
+      replaceMedia(sourceSvgs[i], cloneSvgs[i], image);
     }
 
     for (let i = 0; i < Math.min(sourceElements.length, cloneElements.length); i++) {
@@ -639,6 +618,9 @@
         cloneElement.prepend(image);
       } catch (_) {}
     }
+    // Transform controls only after image/canvas replacement has finished using
+    // the original source-to-clone element order.
+    if (copies.size) await ChatGPTInteractive.flatten(node, copies, cloneWithBase64Images);
     return clone;
   }
 
@@ -701,7 +683,7 @@
 
   async function expandUserMessages() {
     const expanded = [];
-    for (const button of document.querySelectorAll('[data-message-author-role="user"] button, [data-message-author-role="user"] [role="button"]')) {
+    for (const button of document.querySelectorAll(':is(' + userSelector + ') :is(button, [role="button"])')) {
       const label = (button.textContent || button.getAttribute('aria-label') || '').trim();
       if (/^(show more|read more|daha fazla göster|daha fazlasını göster|devamını göster|devamını oku)$/iu.test(label)) {
         button.click(); expanded.push(button);
@@ -713,42 +695,13 @@
     });
   }
 
-  async function extractChatGPT({ collectOnly = false, cache = new Map() } = {}) {
+  async function extractChatGPT(cache) {
     const messages = [];
-    const items = Array.from(document.querySelectorAll('[data-message-author-role]'));
-    const articleItems = Array.from(document.querySelectorAll('article'));
-
-    const fallbackItems = document.querySelectorAll('[class*="markdown"]')?.length
-      ? Array.from(document.querySelectorAll('[class*="ConversationItem"]')).filter((el) =>
-          el.querySelector('[class*="markdown"]')
-        )
-      : [];
-
-    const messageBlocks = items.length > 0
-      ? items
-      : articleItems.length > 0
-        ? articleItems
-        : fallbackItems;
-
-    if (messageBlocks.length === 0 && !collectOnly) {
-      const prose = document.querySelector(
-        '[class*="markdown"], [class*="prose"], .markdown'
-      );
-      if (prose) {
-        const role = document.querySelector('[data-message-author-role="user"]')
-          ? 'user'
-          : 'assistant';
-        const html = await serializeWithImages(prose);
-        return { messages: [{ role, html, timestamp: extractTimestampFromElement(prose) }], title: getTitle() };
-      }
-    }
-
-    for (let i = 0; i < messageBlocks.length; i++) {
-      const block = messageBlocks[i];
-      const role =
-        block.getAttribute?.('data-message-author-role') ||
-        block.querySelector?.('[data-message-author-role]')?.getAttribute?.('data-message-author-role') ||
-        (block.querySelector?.('[class*="user"]') ? 'user' : 'assistant');
+    const blocks = getMessageBlocks();
+    for (const { block, extractionRoot, turn } of blocks) {
+      const explicitRole = block.getAttribute('data-message-author-role') || block.getAttribute('data-turn') || block.getAttribute('data-role');
+      const role = ['user', 'assistant'].includes(explicitRole) ? explicitRole :
+        block.matches(userSelector) || block.querySelector(userSelector + ', [class*="user"]') ? 'user' : 'assistant';
       const content = pickFirstMeaningful(block, [
         '[data-message-content]',
         '[data-testid="user-message"]',
@@ -759,57 +712,47 @@
         '.whitespace-pre-wrap',
         '[class*="text"]',
       ]);
-      const turn = block.closest('article[data-testid^="conversation-turn"], article');
-      const extractionRoot = turn && turn.querySelectorAll('[data-message-author-role]').length === 1 ? turn : block;
-      const id = block.getAttribute('data-message-id') || block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '';
-      const turnName = turn?.getAttribute('data-testid') || '';
+      const id = block.getAttribute('data-message-id') || extractionRoot.getAttribute('data-message-id') ||
+        block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '';
+      const turnName = turn.getAttribute('data-testid') || '';
       const turnNumber = turnName.match(/^conversation-turn-(\d+)$/);
+      const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id');
       if (!historyNodeIds.has(block)) historyNodeIds.set(block, `node-${++historyNodeSequence}`);
-      const historyKey = id ? `message:${id}` : turnName && extractionRoot === turn ? `turn:${turnName}` : historyNodeIds.get(block);
-      const signature = extractionRoot.outerHTML;
-      if (collectOnly && cache.get(historyKey)?.signature === signature) {
+      const historyKey = id ? `message:${id}` : turnId && extractionRoot === turn ? `turn:${turnId}:${role}` : historyNodeIds.get(block);
+      const signature = extractionRoot.outerHTML + ChatGPTTasks.signature(extractionRoot);
+      if (cache.get(historyKey)?.signature === signature) {
         messages.push(cache.get(historyKey).message);
         continue;
       }
-      if (content || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
+      const interactive = extractionRoot.querySelector(ChatGPTInteractive.selector);
+      if (content || interactive || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
         // ChatGPT keeps uploaded-file cards, generated images and the text in
         // sibling nodes under the same author block. Serializing only the first
         // markdown/text child permanently drops those siblings.
+        const visibleText = interactive && !id ? block.innerText?.trim() : undefined;
         const rawHtml = await serializeWithImages(extractionRoot);
         const html = sanitizeExtractedHtml(rawHtml);
         if (hasMeaningfulHtmlContent(html)) {
           const message = {
             id,
             _historyKey: historyKey,
+            _visibleText: visibleText,
             _turnIndex: turnNumber ? Number(turnNumber[1]) : null,
-            role: role === 'user' ? 'user' : 'assistant',
+            role,
             html,
             timestamp: extractTimestampFromElement(block) || extractTimestampFromElement(content),
           };
           messages.push(message);
-          if (collectOnly) cache.set(historyKey, { signature, message });
+          // Switching a widget back can update harmless accessibility attributes.
+          const restored = interactive ? extractionRoot.outerHTML + ChatGPTTasks.signature(extractionRoot) : signature;
+          cache.set(historyKey, { signature: restored, message });
         }
       }
     }
 
-    let meaningful = messages.filter((m) => hasMeaningfulHtmlContent(m.html || ''));
-    if (collectOnly) return { messages: meaningful, title: getTitle() };
-    if (!meaningful.length || isWeakExtraction(meaningful)) {
-      const fallback = await extractChatGPTFallback();
-      if (scoreMessages(fallback).total > scoreMessages(meaningful).total) {
-        meaningful = fallback;
-      }
-    }
-    meaningful = await mergeChatGptApiMedia(meaningful);
-    return { messages: meaningful, title: getTitle() };
-
-    function getTitle() {
-      return (
-        document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
-        document.querySelector('[class*="ConversationTitle"]')?.textContent ||
-        'ChatGPT Conversation'
-      );
-    }
+    const title = document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
+      document.querySelector('[class*="ConversationTitle"]')?.textContent || 'ChatGPT Conversation';
+    return { title, messages, anchor: blocks[0]?.extractionRoot };
   }
 
   function getChatPathMatchers() { return ['/c/', '/share/']; }
@@ -819,17 +762,26 @@
     if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
     if (!globalThis.ChatGPTHistory) throw new Error('Uzantıyı ve ChatGPT sekmesini yenileyin. Sohbet yükleyicisi bulunamadı.');
     const cache = new Map();
+    const conversationId = location.pathname.match(/\/c\/([a-z0-9-]+)\/?$/i)?.[1];
+    const controller = new AbortController();
+    let apiRequest;
+    const getApiMessages = () => apiRequest ??= extractChatGptApiMedia(conversationId, controller.signal);
     collectingHistory = true;
     try {
-      const data = await ChatGPTHistory.collect(async () => {
+      const { title, messages, fromApi } = await ChatGPTHistory.collect(async () => {
         const restore = await expandUserMessages();
-        try { return await extractChatGPT({ collectOnly: true, cache }); }
+        try { return await extractChatGPT(cache); }
         finally { restore(); }
-      });
-      data.messages = await mergeChatGptApiMedia(data.messages);
-      data.messages = data.messages.map(({ _historyKey, _turnIndex, ...message }) => message);
-      return data;
-    } finally { sessionToken = ''; collectingHistory = false; cache.clear(); }
+      }, conversationId && (async () => {
+        // Only an empty page can use this path. Never cover up gaps in a DOM export.
+        const apiMessages = await getApiMessages();
+        if (apiMessages[0]?.role !== 'user' || document.querySelector('[data-testid="stop-button"]')) return [];
+        const recovered = mergeChatGptApiMedia([], apiMessages);
+        return recovered.length === apiMessages.length ? recovered : [];
+      }));
+      const merged = fromApi ? messages : mergeChatGptApiMedia(messages, await getApiMessages());
+      return { title, messages: merged.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
+    } finally { controller.abort(); sessionToken = ''; collectingHistory = false; cache.clear(); }
   }
 
   function normalizeUrl(href) {

@@ -1,0 +1,108 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function fixture(busy = false) {
+  let now = 0;
+  const spinner = { closest: () => null, getClientRects: () => [{}], style: { visibility: 'visible' } };
+  const scroller = (scrollHeight, scrollTop, parentElement = null) => ({
+    parentElement, scrollHeight, scrollTop, scrollLeft: 0, clientHeight: 500, isConnected: true,
+    style: { overflowY: 'auto', scrollBehavior: 'smooth' },
+    querySelectorAll: () => busy ? [spinner] : [],
+    scrollTo({ top }) { this.scrollTop = Math.max(0, Math.min(top, this.scrollHeight - this.clientHeight)); },
+  });
+  const page = scroller(500, 0);
+  const chat = scroller(1000, 250, page);
+  const wrapper = scroller(500, 0, chat);
+  const anchor = { parentElement: wrapper, isConnected: true };
+  const document = {
+    scrollingElement: page, querySelector: () => null,
+    body: { appendChild() {} },
+    createElement: () => ({ style: {}, setAttribute() {}, remove() {} }),
+  };
+  const ctx = vm.createContext({
+    document, location: { href: 'https://chatgpt.com/c/test' },
+    getComputedStyle: el => el.style, Date: { now: () => now },
+    setInterval() {}, clearInterval() {},
+    setTimeout(fn, ms) {
+      now += ms;
+      assert.ok(now <= 60000, 'collector failed to stop within 60 simulated seconds');
+      fn();
+    },
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../content/history-loader.js'), 'utf8'), ctx);
+  return { collect: ctx.ChatGPTHistory.collect, now: () => now, page, chat, anchor, location: ctx.location };
+}
+
+function turn(index) {
+  const role = index % 2 ? 'user' : 'assistant';
+  return { _historyKey: 'turn-' + index, _turnIndex: index, role, html: role === 'user' ? 'Repeat' : 'Answer' };
+}
+
+test('empty history times out despite layout changes and a pending recovery request', async () => {
+  const f = fixture();
+  let attempts = 0;
+  await assert.rejects(f.collect(() => {
+    f.page.scrollHeight += 2;
+    return { messages: [], anchor: null };
+  }, () => {
+    attempts++;
+    return new Promise(() => {});
+  }), { code: 'HISTORY_INCOMPLETE' });
+  assert.equal(attempts, 1);
+  assert.equal(f.now(), 45000);
+});
+
+test('an empty page can recover the conversation before the timeout', async () => {
+  const f = fixture();
+  const messages = [turn(1), turn(2)];
+  const data = await f.collect(() => ({ title: 'Chat', messages: [] }), async () => messages);
+  assert.equal(data.title, 'Chat');
+  assert.equal(data.messages, messages);
+  assert.equal(data.fromApi, true);
+  assert.ok(f.now() < 45000);
+});
+
+test('navigation during recovery never exports a different conversation', async () => {
+  const f = fixture();
+  await assert.rejects(f.collect(() => ({ messages: [] }), async () => {
+    f.location.href = 'https://chatgpt.com/c/other';
+    return [turn(1)];
+  }), { code: 'HISTORY_INCOMPLETE', message: /Sohbet değişti/ });
+});
+
+test('a stuck history spinner still blocks partial export when turns are present', async () => {
+  const f = fixture(true);
+  await assert.rejects(f.collect(() => ({
+    messages: [turn(1), turn(2)], anchor: f.anchor,
+  })), { code: 'HISTORY_INCOMPLETE' });
+  assert.equal(f.chat.scrollTop, 250);
+});
+
+test('late turns select the scrollable ancestor, retain virtualized messages and restore position', async () => {
+  const f = fixture();
+  const data = await f.collect(() => {
+    if (f.now() < 11000) return { messages: [], anchor: null };
+    const top = f.chat.scrollTop;
+    const first = top === 0 ? 1 : top === 500 ? 3 : 2;
+    if (top === 0) f.chat.scrollHeight = 1150; // Older history prepended above the original viewport.
+    return { title: 'Test', messages: [turn(first), turn(first + 1)], anchor: f.anchor };
+  });
+  assert.deepEqual(Array.from(data.messages, m => m._turnIndex), [1, 2, 3, 4]);
+  assert.equal(f.chat.scrollTop, 400);
+  assert.equal(f.chat.style.scrollBehavior, 'smooth');
+});
+
+test('late DOM turns with an index gap take precedence over pending recovery', async () => {
+  const f = fixture();
+  let mounted = false;
+  await assert.rejects(f.collect(() => ({
+    title: 'Test', messages: mounted ? [turn(1), turn(3), turn(4)] : [], anchor: f.anchor,
+  }), async () => {
+    mounted = true;
+    return [turn(1), turn(2)];
+  }), { code: 'HISTORY_INCOMPLETE', message: /önceki mesajları/ });
+  assert.equal(f.chat.scrollTop, 250);
+  assert.equal(f.chat.style.scrollBehavior, 'smooth');
+});

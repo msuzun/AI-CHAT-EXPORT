@@ -19,7 +19,8 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 
 ## Aktarım davranışı
 
-- Dışa aktarmadan önce sohbetin sonuna ve ardından başına doğru ilerlenir. Gecikmeli yüklenen mesajlar beklenir; ekrandan kaldırılan mesajlar kimlikleriyle bellekte tutulur. Sayfadaki durum kutusu toplanan mesaj sayısını gösterir.
+- İlk mesaj göründüğünde uzantı sohbetin kaydırma alanını belirler ve önce sona, ardından başa doğru ilerler. Ekrandan kaldırılan mesajlar kimlikleriyle bellekte tutulur. Sayfadaki durum kutusu toplanan mesaj sayısını gösterir.
+- Sayfadan henüz mesaj okunamıyorsa uzantı açık sohbetin oturum verisini bir kez kontrol eder. Yalnızca aktif dalın tamamı doğrulanabiliyorsa bu veriden aktarım yapılır. Bu sırada sayfada mesajlar görünürse kaydırarak toplama ve sıralama kontrolleri uygulanır. Paylaşılan sohbetlerde yalnızca sayfa içeriği kullanılır.
 - Sohbetin başında yükleme durulana kadar PDF üretimine geçilmez. Mesaj sıralarında boşluk görülürse veya yükleme 45 saniye ilerlemezse eksik dosya oluşturmak yerine hata gösterilir.
 - Uzun kullanıcı mesajlarındaki göster/gizle kontrolleri içerikten çıkarılır; satır sonları korunur.
 - Mesajın yanındaki yüklenmiş/üretilmiş görseller, canvas ve görsel önizlemeler aktarım kapsamına alınır. Görseller mümkün olduğunda dosyaya gömülür.
@@ -27,7 +28,16 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 - PDF sayfa boyutundaki parçalar halinde çizilir; tek bir uzun mesaj için devasa canvas oluşturulmaz. Metin satırlarının ortasından bölünmesi mümkün olduğunca önlenir.
 - Erişilemeyen medya için ek bilgisi gösterilir. Dosya eki kartı, dosyanın bütün sayfalarının veya içeriğinin aktarılması anlamına gelmez.
 
+### Etkileşimli yanıtlar
+
+- Kaydırmalı yanıtlarda her slayt, görselleriyle birlikte sıralı ve numaralı bir bölüm olarak görünür. PDF sayfasına sığan bölümler mümkün olduğunca bölünmeden yerleştirilir.
+- Sekmeler ve açılır bölümler başlıklarıyla birlikte açılmış halde aktarılır. İçerik yalnızca gezinirken yükleniyorsa uzantı tanıdığı gezinme kontrollerini kullanır ve başlangıçtaki seçime geri döner.
+- Görevler ve seçimler aktarım anındaki durumlarıyla gösterilir. `[x]` işaretli, `[ ]` işaretsiz, `[-]` kısmen işaretli anlamına gelir. İlerleme değerleri ve görev düğmelerinin metinleri korunur. Aktarım görevleri çalıştırmaz veya işaretlemez.
+- Bu içerikler önizlemede ve dışa aktarma biçimlerinde statiktir. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
+
 ## Sınırlar
+
+Bir bileşenin sayfa sayısı belirlenebildiği halde tüm sayfaları okunamıyorsa aktarım hata verir. Erişilemeyen gömülü uygulamalar, tanınmayan özel kontroller ve yalnızca bir işlem gerçekleştirildikten sonra üretilen içerikler tam olarak aktarılamayabilir.
 
 ChatGPT’nin sayfa yapısı ve oturum içi uç noktaları değişebilir. Bunlar resmi, kararlı bir sohbet dışa aktarma API’si değildir. Sohbet verisine erişilemediğinde kaydırarak toplanan sayfa içeriği kullanılır. Sayfanın yüklenme ve mesaj kimliği işaretleri değişirse yükleyicinin güncellenmesi gerekebilir. Paylaşılan sohbetlerde de sayfa içeriği kullanılır.
 
@@ -40,6 +50,8 @@ Yayın paketleri ve kısa mağaza adımları: [PUBLISHING.md](PUBLISHING.md). Pa
 Geliştirici kontrolleri: `npm run check`, `npm test`, `npm audit`, `npm run build`. Firefox 140+ masaüstü için ayrı manifest üretilir; bu ortamda Firefox gerçek tarayıcı testi yapılamamıştır.
 
 ## Doğrulama
+
+`npm test` içindeki tarayıcı testi yerel Chrome veya Chromium ile gizli ve sonradan yüklenen slaytları, sekmeleri, açılır bölümleri ve görev durumlarını kontrol eder. Tarayıcı standart konumda değilse `CHROME_BIN` değişkenine çalıştırılabilir dosyanın yolunu verin. Tarayıcı bulunamazsa bu test atlanır.
 
 Geçmiş yükleyicisi; son mesajdan başlama, gecikmeli eklenen eski mesajlar, 11 saniyelik yükleme gecikmesi, ekrandan kaldırılan mesajlar, aynı metinli ayrı promptlar ve takılı yükleme senaryolarıyla yerel Chrome’da kontrol edildi. İlk prompt ve dosya ekiyle birlikte bütün mesajların doğru sırada PDF üretimine ulaşması, takılmada ise kısmi çıktı verilmemesi doğrulandı.
 

@@ -171,6 +171,50 @@ body.theme-dark .msg-block.user {
   height: auto;
 }
 
+.chat-card :is([data-export-slide], [data-export-panel]) {
+  display: block;
+  margin: .85em 0;
+  padding: .8em 1em;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.chat-card [data-export-heading] {
+  display: block;
+  padding-bottom: .4em;
+  margin-bottom: .6em;
+  border-bottom: 1px solid #e2e8f0;
+  color: #1e40af;
+}
+
+.chat-card [data-export-task-row] { margin: .35em 0; }
+.chat-card :is(span, label)[data-export-task-row] { display: block; }
+.chat-card [data-export-task] {
+  display: inline-block;
+  white-space: pre;
+  font-family: Consolas, monospace;
+  font-weight: 700;
+}
+.chat-card [data-export-task="checked"] { color: #047857; }
+
+.chat-card [data-export-action] {
+  display: block;
+  margin: .4em 0;
+  padding: .45em .75em;
+  border-left: 3px solid #93c5fd;
+  background: #eff6ff;
+  overflow-wrap: anywhere;
+}
+
+body.theme-dark .chat-card :is([data-export-slide], [data-export-panel], [data-export-action]) {
+  background: #111827;
+  border-color: #475569;
+}
+body.theme-dark .chat-card [data-export-heading] { color: #93c5fd; border-color: #374151; }
+body.theme-dark .chat-card [data-export-task="checked"] { color: #6ee7b7; }
+
 .msg-content pre {
   background: #f1f5f9;
   padding: 1em;

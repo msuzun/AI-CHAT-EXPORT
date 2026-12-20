@@ -47,6 +47,8 @@
         "shared/browser-api.js",
         "lib/dompurify.min.js",
         "content/history-loader.js",
+        "content/tasks.js",
+        "content/interactive.js",
         "content/content.js"
       ],
       "run_at": "document_idle"

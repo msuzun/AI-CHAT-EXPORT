@@ -129,14 +129,16 @@
     let currentHeight = 0;
     for (const child of children) {
       const height = Math.max(1, Math.ceil(child.getBoundingClientRect().height));
-      if (current.length && currentHeight + height > 1040) {
+      // Interactive answers are paginated by card below. They can start on
+      // the same page as the question, even when the whole answer is long.
+      if (current.length && currentHeight + height > 1040 && !child.querySelector('[data-export-interactive]')) {
         groups.push(current);
         current = [];
         currentHeight = 0;
       }
       current.push(child);
       currentHeight += height;
-      if (height > 1040) {
+      if (currentHeight > 1040) {
         groups.push(current);
         current = [];
         currentHeight = 0;
@@ -146,17 +148,18 @@
     return groups;
   }
 
-  function appendCanvasPages(pdf, canvas) {
+  function appendCanvasPages(pdf, canvas, topMargin) {
     const pagePixelHeight = Math.max(1, Math.floor(canvas.width * (297 / 210)));
-    for (let offset = 0; offset < canvas.height; offset += pagePixelHeight) {
-      const sliceHeight = Math.min(pagePixelHeight, canvas.height - offset);
+    const inset = Math.round(canvas.width * topMargin / 794);
+    for (let offset = 0; offset < canvas.height; offset += pagePixelHeight - inset) {
+      const sliceHeight = Math.min(pagePixelHeight - inset, canvas.height - offset);
       const pageCanvas = document.createElement('canvas');
       pageCanvas.width = canvas.width;
       pageCanvas.height = pagePixelHeight;
       const context = pageCanvas.getContext('2d');
       context.fillStyle = '#ffffff';
       context.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-      context.drawImage(canvas, 0, offset, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+      context.drawImage(canvas, 0, offset, canvas.width, sliceHeight, 0, inset, canvas.width, sliceHeight);
       pdf.addPage('a4', 'portrait');
       pdf.addImage(pageCanvas.toDataURL('image/jpeg', 0.96), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
     }
@@ -174,22 +177,36 @@
       range.selectNodeContents(walker.currentNode);
       for (const rect of range.getClientRects()) boxes.push({ top: rect.top - top, bottom: rect.bottom - top });
     }
-    unit.querySelectorAll('img,tr').forEach((el) => {
+    // Small interactive cards stay intact. Long cards still split at text lines,
+    // with enough room reserved below the heading for the first lines of content.
+    unit.querySelectorAll('img,tr,[data-export-slide],[data-export-panel],[data-export-task-row],[data-export-action]').forEach((el) => {
       const rect = el.getBoundingClientRect();
-      if (rect.height < 1000) boxes.push({ top: rect.top - top, bottom: rect.bottom - top });
+      if (rect.height < 1000) {
+        boxes.push({ top: rect.top - top, bottom: rect.bottom - top });
+      } else {
+        const heading = el.querySelector(':scope > [data-export-heading]');
+        if (heading) boxes.push({ top: rect.top - top, bottom: heading.getBoundingClientRect().bottom - top + 64 });
+      }
+    });
+    const margin = unit.querySelector('[data-export-interactive]') ? 24 : 0;
+    if (margin) unit.querySelectorAll('h1,h2,h3,h4,h5,h6,.msg-label').forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      boxes.push({ top: rect.top - top, bottom: rect.bottom - top + 48 });
     });
     const height = Math.ceil(unit.scrollHeight);
     const slices = [];
     for (let offset = 0; offset < height;) {
-      let end = Math.min(height, offset + 1122);
+      const topMargin = offset ? margin : 0;
+      let end = Math.min(height, offset + 1122 - topMargin);
       if (end < height) {
+        end -= margin;
         for (let attempt = 0; attempt < 12; attempt++) {
           const crossing = boxes.filter((box) => box.top < end && box.bottom > end && box.top > offset + 100);
           if (!crossing.length) break;
           end = Math.floor(Math.min(...crossing.map((box) => box.top)));
         }
       }
-      slices.push({ offset, height: end - offset });
+      slices.push({ offset, height: end - offset, topMargin });
       offset = end;
     }
     return slices;
@@ -244,7 +261,7 @@
           if (!pdf) {
             pdf = await worker.toPdf().get('pdf');
           } else {
-            appendCanvasPages(pdf, canvas);
+            appendCanvasPages(pdf, canvas, slice.topMargin);
           }
         }
       }
