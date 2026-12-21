@@ -30,6 +30,19 @@ const I18N = {
     copyBtn: 'Panoya Kopyala',
     confirmText: (site) => `${site} icin export kapsamini secin.`,
     settingsBtn: 'Ayarlar',
+    exporting: 'Dışa aktarma sürüyor…',
+    progress: {
+      waiting: 'Sohbet mesajları bekleniyor…',
+      reading: 'Mesajlar okunuyor…',
+      down: 'Son mesajlara gidiliyor…',
+      up: 'Önceki mesajlar kontrol ediliyor…',
+      finishing: 'Önizleme hazırlanıyor…',
+    },
+    messageCount: (count) => `${count} mesaj alındı.`,
+    previewHint: 'Aktarım tamamlandığında önizleme penceresi açılacak.',
+    previewOpened: 'Önizleme penceresi açıldı.',
+    exportFailed: 'Dışa aktarma başarısız oldu. Sayfayı yenileyip tekrar deneyin.',
+    clipboardHint: 'Kopyalama bitene kadar bu pencereyi açık tutun.',
   },
   en: {
     unsupportedHint: 'Please open a ChatGPT conversation.',
@@ -47,6 +60,19 @@ const I18N = {
     copyBtn: 'Copy',
     confirmText: (site) => `Choose export scope for ${site}.`,
     settingsBtn: 'Settings',
+    exporting: 'Export in progress…',
+    progress: {
+      waiting: 'Waiting for conversation messages…',
+      reading: 'Reading messages…',
+      down: 'Finding the latest messages…',
+      up: 'Checking earlier messages…',
+      finishing: 'Preparing the preview…',
+    },
+    messageCount: (count) => `${count} ${count === 1 ? 'message' : 'messages'} collected.`,
+    previewHint: 'The preview will open when the export is ready.',
+    previewOpened: 'The preview window opened.',
+    exportFailed: 'Export failed. Refresh the page and try again.',
+    clipboardHint: 'Keep this window open until copying finishes.',
   },
 };
 
@@ -133,7 +159,7 @@ function applyLanguage(language, siteName) {
   document.getElementById('openSettingsBtn').title = dict.settingsBtn;
   document.querySelector('#unsupported .message').textContent = en ? 'This page is not supported.' : 'Bu sayfa desteklenmiyor.';
   document.querySelector('#detecting p').textContent = en ? 'Checking the current tab…' : 'Aktif sekme kontrol ediliyor…';
-  document.querySelector('#exporting .hint').textContent = en ? 'Choose a save location in the download dialog.' : 'İndirme penceresinde kayıt konumunu seçin.';
+  document.querySelector('#exporting .hint').textContent = dict.previewHint;
   document.getElementById('dateStartInput').setAttribute('aria-label', en ? 'Start date' : 'Başlangıç tarihi');
   document.getElementById('dateEndInput').setAttribute('aria-label', en ? 'End date' : 'Bitiş tarihi');
 
@@ -770,6 +796,7 @@ async function collectSelectedChats(tab, siteInfo, selectedIndices, progressEl, 
 async function init() {
   try {
     await loadSettings();
+    const dict = I18N[currentSettings.language] || I18N.tr;
     applyTheme(currentSettings.theme);
     applyLanguage(currentSettings.language);
     setupTabs();
@@ -781,25 +808,22 @@ async function init() {
       };
     }
 
-    const { exportInProgress } = await Ext.storage.local.get('exportInProgress');
-    if (exportInProgress) {
+    const exportingText = document.getElementById('exportingText');
+    function showProgress({ phase, count }) {
+      const label = dict.progress[phase] || dict.exporting;
+      const text = count > 0 ? `${label} ${dict.messageCount(count)}` : label;
+      if (exportingText.textContent !== text) exportingText.textContent = text;
+    }
+    // A reopened popup did not initiate the request, so it cannot await its
+    // reply. Only an active worker can report that the export is still running.
+    let status = await Ext.runtime.sendMessage({ action: 'GET_EXPORT_STATUS' });
+    if (status?.active) {
       showState('exporting');
-      const exportingTextEl = document.getElementById('exportingText');
-      if (exportingTextEl) exportingTextEl.textContent = 'Şu an arka planda çalışıyor...';
-      const exportingHint = states.exporting?.querySelector('.hint');
-      if (exportingHint) exportingHint.textContent = 'Tamamlandığında önizleme penceresi açılacak.';
-      Ext.storage.onChanged.addListener(function onExportDone(changes, areaName) {
-        if (areaName !== 'local' || !changes.exportInProgress) return;
-        if (changes.exportInProgress.oldValue === true && !changes.exportInProgress.newValue) {
-          Ext.storage.onChanged.removeListener(onExportDone);
-          if (states.success) {
-            states.success.querySelector('.message').textContent = 'Export tamamlandı. Önizleme penceresi açıldı.';
-            showState('success');
-          }
-          setTimeout(init, 2000);
-        }
-      });
-      return;
+      while (status?.active) {
+        showProgress(status);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        status = await Ext.runtime.sendMessage({ action: 'GET_EXPORT_STATUS' });
+      }
     }
 
     const [tab] = await Ext.tabs.query({ active: true, currentWindow: true });
@@ -888,12 +912,16 @@ async function init() {
       const format = formatSelect.value;
       const scope = document.getElementById('scopeSelect').value;
       const target = 'local';
-      const exportingText = document.getElementById('exportingText');
       const exportOptions = getCurrentExportOptions();
 
       if (target === 'local') {
+        exportingText.textContent = dict.exporting;
         showState('exporting');
-        exportingText.textContent = 'Export arka planda baslatiliyor...';
+        function onProgress(msg, sender) {
+          if (msg?.action !== 'HISTORY_PROGRESS' || sender.tab?.id !== tab.id) return;
+          showProgress(msg);
+        }
+        Ext.runtime.onMessage.addListener(onProgress);
         try {
           let selectedBatchItems = [];
           if (scope === 'selected') {
@@ -912,15 +940,17 @@ async function init() {
           });
           if (response?.ok) {
             if (states.success) {
-              states.success.querySelector('.message').textContent = 'Export arka planda baslatildi. Onizleme penceresi acilacak.';
+              states.success.querySelector('.message').textContent = dict.previewOpened;
               showState('success');
             }
             setTimeout(() => window.close(), 1500);
           } else {
-            showError(response?.error || 'Export baslatilamadi.');
+            showError(response?.error || dict.exportFailed);
           }
         } catch (err) {
-          showError(err?.message || 'Bir hata olustu. Sayfayi yenileyip tekrar deneyin.');
+          showError(err?.message || dict.exportFailed);
+        } finally {
+          Ext.runtime.onMessage.removeListener(onProgress);
         }
         return;
       }
@@ -931,7 +961,7 @@ async function init() {
     copyBtn.onclick = async () => {
       const scope = document.getElementById('scopeSelect').value;
       const clipboardFormat = clipboardFormatSelect.value;
-      const exportingText = document.getElementById('exportingText');
+      document.querySelector('#exporting .hint').textContent = dict.clipboardHint;
       const formatLabel = clipboardFormat === 'markdown' ? 'Markdown' : 'Plain Text';
       exportingText.textContent = `${formatLabel} panoya kopyalaniyor...`;
 

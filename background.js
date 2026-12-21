@@ -16,6 +16,9 @@ const MENU_TO_FORMAT = {
 
 const PREVIEW_KEY_PREFIX = 'preview_payload_';
 
+// An export cannot outlive its service worker. A stored flag can outlive it
+// and leave newly opened popups waiting for an operation that no longer exists.
+let activeExport = null;
 
 function sanitizeFilenameForDownload(rawName, fallbackExt = 'txt') {
   const value = String(rawName || '').trim();
@@ -386,7 +389,7 @@ async function fetchMediaDataUrl(rawUrl) {
       url.hostname.endsWith('.oaistatic.com'));
   if (!allowed) throw new Error('Medya adresine erisim izni yok.');
 
-  const response = await fetch(url.href, { credentials: 'include' });
+  const response = await fetch(url.href, { credentials: 'include', signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw new Error(`Medya indirilemedi (HTTP ${response.status}).`);
   const blob = await response.blob();
   if (!blob.type.startsWith('image/')) throw new Error('Medya bir gorsel degil.');
@@ -404,7 +407,15 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fromPage = sender.url && !sender.url.startsWith(Ext.runtime.getURL(''));
   if (fromPage && (!getSiteByUrl(sender.url) || !['HISTORY_PROGRESS', 'FETCH_MEDIA_DATA_URL'].includes(msg.action))) return;
 
+  if (msg.action === 'GET_EXPORT_STATUS') {
+    sendResponse({ active: !!activeExport, phase: activeExport?.phase, count: activeExport?.count });
+    return;
+  }
   if (msg.action === 'HISTORY_PROGRESS') {
+    if (activeExport && sender.tab?.id === activeExport.tabId) {
+      activeExport.phase = msg.phase;
+      activeExport.count = msg.count;
+    }
     sendResponse({ ok: true });
     return;
   }
@@ -456,7 +467,11 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'Eksik parametre.' });
         return;
       }
-      await Ext.storage.local.set({ exportInProgress: true });
+      if (activeExport) {
+        sendResponse({ ok: false, error: 'Devam eden dışa aktarma işleminin bitmesini bekleyin.' });
+        return;
+      }
+      activeExport = { tabId, phase: 'waiting', count: 0 };
       try {
         const resolved = await resolveDataByScopeInBackground(
           tabId,
@@ -495,7 +510,7 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         console.error('[Chat Export for ChatGPT] RUN_FULL_EXPORT error:', err);
         sendResponse({ ok: false, error: err?.message || 'Export basarisiz.' });
       } finally {
-        await Ext.storage.local.set({ exportInProgress: false });
+        activeExport = null;
       }
     })();
     return true;

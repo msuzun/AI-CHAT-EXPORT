@@ -5,6 +5,8 @@ const vm = require('node:vm');
 
 function fixture(busy = false) {
   let now = 0;
+  let tick, removed = false;
+  const progress = [];
   const spinner = { closest: () => null, getClientRects: () => [{}], style: { visibility: 'visible' } };
   const scroller = (scrollHeight, scrollTop, parentElement = null) => ({
     parentElement, scrollHeight, scrollTop, scrollLeft: 0, clientHeight: 500, isConnected: true,
@@ -19,12 +21,14 @@ function fixture(busy = false) {
   const document = {
     scrollingElement: page, querySelector: () => null,
     body: { appendChild() {} },
-    createElement: () => ({ style: {}, setAttribute() {}, remove() {} }),
+    createElement: () => ({ style: {}, setAttribute() {}, remove() { removed = true; } }),
   };
   const ctx = vm.createContext({
     document, location: { href: 'https://chatgpt.com/c/test' },
     getComputedStyle: el => el.style, Date: { now: () => now },
-    setInterval() {}, clearInterval() {},
+    Ext: { runtime: { sendMessage: async message => progress.push(message) } },
+    setInterval(fn) { tick = fn; },
+    clearInterval() { tick = null; },
     setTimeout(fn, ms) {
       now += ms;
       assert.ok(now <= 60000, 'collector failed to stop within 60 simulated seconds');
@@ -32,13 +36,63 @@ function fixture(busy = false) {
     },
   });
   vm.runInContext(fs.readFileSync(require.resolve('../content/history-loader.js'), 'utf8'), ctx);
-  return { collect: ctx.ChatGPTHistory.collect, now: () => now, page, chat, anchor, location: ctx.location };
+  return {
+    collect: ctx.ChatGPTHistory.collect, now: () => now, page, chat, anchor, location: ctx.location,
+    advance(ms) { now += ms; tick?.(); },
+    progress, cleaned: () => removed && !tick,
+  };
 }
 
 function turn(index) {
   const role = index % 2 ? 'user' : 'assistant';
   return { _historyKey: 'turn-' + index, _turnIndex: index, role, html: role === 'user' ? 'Repeat' : 'Answer' };
 }
+
+test('a stalled first message fails after 45 seconds without leaving the progress overlay', async () => {
+  const f = fixture();
+  const result = f.collect(report => {
+    report(1, 2);
+    return new Promise(() => {});
+  });
+  await Promise.resolve();
+  f.advance(44000);
+  assert.equal(f.progress.at(-1).phase, 'reading');
+  f.advance(1000);
+  await assert.rejects(result, { code: 'HISTORY_INCOMPLETE', message: /okunması/ });
+  assert.ok(f.cleaned());
+});
+
+test('media progress within a single slow reply resets its inactivity timeout', async () => {
+  const f = fixture();
+  let first = true;
+  const data = await f.collect(report => {
+    if (first) {
+      first = false;
+      report(2, 2);
+      f.advance(23000);
+      report(2, 2);
+      f.advance(23000);
+    }
+    return { messages: [turn(1), turn(2)], anchor: f.anchor };
+  });
+  assert.equal(data.messages.length, 2);
+  assert.ok(f.cleaned());
+});
+
+test('a stalled optional attachment lookup preserves the complete DOM history', async () => {
+  const f = fixture();
+  const data = await f.collect(() => ({
+    messages: [turn(1), turn(2)], anchor: f.anchor,
+  }), null, () => {
+    f.advance(45000);
+    return new Promise(() => {});
+  });
+  assert.deepEqual(Array.from(data.messages, m => m._turnIndex), [1, 2]);
+  assert.equal(f.progress.at(-1).phase, 'finishing');
+  assert.equal(f.progress.at(-1).count, 2);
+  assert.equal(f.chat.scrollTop, 250);
+  assert.ok(f.cleaned());
+});
 
 test('empty history times out despite layout changes and a pending recovery request', async () => {
   const f = fixture();

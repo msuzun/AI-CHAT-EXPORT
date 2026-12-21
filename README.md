@@ -19,9 +19,10 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 
 ## Aktarım davranışı
 
-- İlk mesaj göründüğünde uzantı sohbetin kaydırma alanını belirler ve önce sona, ardından başa doğru ilerler. Ekrandan kaldırılan mesajlar kimlikleriyle bellekte tutulur. Sayfadaki durum kutusu toplanan mesaj sayısını gösterir.
+- ChatGPT'nin yeni sohbet düzeninde aynı bölümde görünen soru ve yanıt ayrı mesajlar olarak okunur. Gizli alternatif yanıtlar aktarılmaz.
+- İlk mesaj göründüğünde uzantı sohbetin kaydırma alanını belirler ve önce sona, ardından başa doğru ilerler. Ekrandan kaldırılan mesajlar kimlikleriyle bellekte tutulur. Sayfadaki durum kutusu ve uzantı penceresi aktarım aşamasını ve toplanan mesaj sayısını gösterir.
 - Sayfadan henüz mesaj okunamıyorsa uzantı açık sohbetin oturum verisini bir kez kontrol eder. Yalnızca aktif dalın tamamı doğrulanabiliyorsa bu veriden aktarım yapılır. Bu sırada sayfada mesajlar görünürse kaydırarak toplama ve sıralama kontrolleri uygulanır. Paylaşılan sohbetlerde yalnızca sayfa içeriği kullanılır.
-- Sohbetin başında yükleme durulana kadar PDF üretimine geçilmez. Mesaj sıralarında boşluk görülürse veya yükleme 45 saniye ilerlemezse eksik dosya oluşturmak yerine hata gösterilir.
+- Sohbetin başında yükleme durulana kadar PDF üretimine geçilmez. Mesaj sıralarında boşluk görülürse veya mesaj okuma 45 saniye ilerlemezse uzantı hata gösterir. Tüm mesajlar okunduktan sonra yalnızca ek bilgisi sorgusu takılırsa 45 saniyenin sonunda sayfadan alınan içerikle devam edilir.
 - Uzun kullanıcı mesajlarındaki göster/gizle kontrolleri içerikten çıkarılır; satır sonları korunur.
 - Mesajın yanındaki yüklenmiş/üretilmiş görseller, canvas ve görsel önizlemeler aktarım kapsamına alınır. Görseller mümkün olduğunda dosyaya gömülür.
 - ChatGPT’nin oturum içi sohbet verisi erişilebilirse tam kullanıcı metni, ekler ve ekranda bulunmayan mesajlar aktif sohbet dalından tamamlanır. Eşleştirme mesaj kimliği üzerinden yapılır; alternatif yanıt dalları birleştirilmez.
@@ -51,7 +52,7 @@ Geliştirici kontrolleri: `npm run check`, `npm test`, `npm audit`, `npm run bui
 
 ## Doğrulama
 
-`npm test` içindeki tarayıcı testi yerel Chrome veya Chromium ile gizli ve sonradan yüklenen slaytları, sekmeleri, açılır bölümleri ve görev durumlarını kontrol eder. Tarayıcı standart konumda değilse `CHROME_BIN` değişkenine çalıştırılabilir dosyanın yolunu verin. Tarayıcı bulunamazsa bu test atlanır.
+`npm test` içindeki tarayıcı testleri yerel Chrome veya Chromium ile yeni sohbet düzeninden PDF üretimini, eski düzende eklerin korunmasını, slaytları, sekmeleri, açılır bölümleri ve görev durumlarını kontrol eder. Tarayıcı standart konumda değilse `CHROME_BIN` değişkenine çalıştırılabilir dosyanın yolunu verin. Tarayıcı bulunamazsa bu testler atlanır.
 
 Geçmiş yükleyicisi; son mesajdan başlama, gecikmeli eklenen eski mesajlar, 11 saniyelik yükleme gecikmesi, ekrandan kaldırılan mesajlar, aynı metinli ayrı promptlar ve takılı yükleme senaryolarıyla yerel Chrome’da kontrol edildi. İlk prompt ve dosya ekiyle birlikte bütün mesajların doğru sırada PDF üretimine ulaşması, takılmada ise kısmi çıktı verilmemesi doğrulandı.
 

@@ -16,12 +16,12 @@
   }
   function isLoading(scroller) {
     const root = scroller === document.scrollingElement ? document.querySelector('main') || scroller : scroller;
-    return Array.from(root.querySelectorAll('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"],[class*="animate-spin"],[class*="skeleton"]'))
-      .some((el) => !el.closest('nav, aside, form, button, [role="button"], [data-message-author-role], [data-message-content], [role="progressbar"]:is([aria-valuenow],[aria-valuetext])') &&
+    return Array.from(root.querySelectorAll('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"],.animate-spin,.skeleton'))
+      .some((el) => !el.closest('nav, aside, form, button, [role="button"], [data-message-author-role], [data-message-content], [data-response-body], [aria-hidden="true"], [inert], [role="progressbar"]:is([aria-valuenow],[aria-valuetext])') &&
         el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
   }
 
-  async function collect(snapshot, recoverEmpty) {
+  async function collect(snapshot, recoverEmpty, enrich) {
     const sourceUrl = location.href;
     function checkLocation() {
       if (location.href !== sourceUrl) throw failure('Sohbet değişti. Aktarım durduruldu. Doğru sohbeti açıp tekrar deneyin.');
@@ -36,6 +36,8 @@
     const records = new Map();
     const order = [];
     let direction = 'down';
+    let phase = 'waiting';
+    let pending;
     let quietSince = Date.now();
     let lastProgress = Date.now();
     let closestEdge = Infinity;
@@ -49,20 +51,42 @@
     status.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#172033;color:white;padding:14px 18px;border-radius:10px;font:14px system-ui;box-shadow:0 4px 20px #0004;max-width:340px';
     status.textContent = 'Sohbet mesajları bekleniyor…';
     document.body.appendChild(status);
-    // Send independently of snapshot work: resolving many images can take longer
-    // than the service worker's idle interval.
+    // A snapshot may itself be waiting for media. Check its deadline even
+    // before it returns the first batch to the scrolling loop.
+    function monitor(work, fallback) {
+      return new Promise((resolve, reject) => {
+        pending = {
+          since: Date.now(), reject,
+          timeout: () => fallback ? resolve(fallback) :
+            reject(failure('Mesajların okunması 45 saniyedir ilerlemiyor. Sayfayı yenileyip tekrar deneyin.')),
+        };
+        Promise.resolve().then(work).then(resolve, reject);
+      }).finally(() => { pending = null; });
+    }
+    function report(index, total) {
+      if (!pending) return;
+      pending.since = Date.now();
+      phase = 'reading';
+      const label = `Mesajlar okunuyor… ${index} / ${total}`;
+      if (status.textContent !== label) status.textContent = label;
+    }
     const heartbeat = setInterval(() => {
-      try { Ext.runtime.sendMessage({ action: 'HISTORY_PROGRESS', count: records.size }).catch(() => {}); } catch (_) {}
+      if (pending) {
+        try { checkLocation(); } catch (error) { pending.reject(error); }
+        if (Date.now() - pending.since >= stallTimeout) pending.timeout();
+      }
+      try { Ext.runtime.sendMessage({ action: 'HISTORY_PROGRESS', phase, count: records.size }).catch(() => {}); } catch (_) {}
     }, 1000);
     try {
       while (true) {
         checkLocation();
-        const batch = await snapshot();
+        const batch = await monitor(() => snapshot(report));
         checkLocation();
         title = batch.title || title;
         const messages = batch.messages || [];
         // Until a turn mounts, page layout changes say nothing about chat progress.
         if (!records.size && !messages.length) {
+          phase = 'waiting';
           const elapsed = Date.now() - lastProgress;
           if (elapsed >= stallTimeout) throw failure('Sohbet mesajları bulunamadı. Sohbeti açıp sayfayı yeniledikten sonra tekrar deneyin.');
           // Check the DOM again after recovery finishes. A late mount takes
@@ -115,6 +139,7 @@
           quietSince = now;
           previousState = state;
         }
+        phase = direction;
         status.textContent = `Sohbetin tamamı yükleniyor… ${records.size} mesaj alındı. ${direction === 'up' ? 'Önceki mesajlar kontrol ediliyor.' : 'Son mesajlara ulaşılıyor.'}`;
         const busy = isLoading(scroller);
         const atEdge = remaining <= 2;
@@ -134,7 +159,13 @@
               if (now - lastProgress >= stallTimeout) throw failure('Sohbetin önceki mesajları yüklenemedi. Eksik dosya oluşturulmadı; bağlantıyı kontrol edip tekrar deneyin.');
             } else {
               if (indexed.length === result.length) result.sort((a, b) => a._turnIndex - b._turnIndex);
-              return { title, messages: result };
+              // Keep the heartbeat alive while optional session data is being
+              // fetched. Only a verified, complete DOM history can be used alone.
+              phase = 'finishing';
+              status.textContent = `${result.length} mesaj alındı. Ekler kontrol ediliyor…`;
+              const messages = enrich ? await monitor(() => enrich(result), result) : result;
+              checkLocation();
+              return { title, messages };
             }
           }
         }

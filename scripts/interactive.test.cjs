@@ -15,7 +15,50 @@ const chrome = [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(file => file && existsSync(file));
 
-const fixture = `<!doctype html><meta charset="utf-8"><main>
+const browserOptions = { skip: chrome ? false : 'Set CHROME_BIN to a local Chromium executable' };
+
+async function runFixture(t, markup, exercise) {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-export-test-'));
+  t.after(() => {
+    assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const scripts = [...require('../manifest.json').content_scripts[0].js,
+    'lib/html2pdf.bundle.min.js', 'popup/pdf-template.js', 'popup/pdf-engine.js']
+    .filter(file => file !== 'shared/browser-api.js')
+    .map(file => `<script src="${pathToFileURL(resolve(__dirname, '..', file))}"></script>`).join('');
+  const file = join(dir, 'test.html');
+  writeFileSync(file, `<!doctype html><meta charset="utf-8">${markup}
+    <script>
+      window.Ext = { runtime: { sendMessage: async () => ({}), onMessage: { addListener(fn) { window.listener = fn; } } } };
+      window.fetch = async () => { throw new Error('Local fixture only'); };
+    </script>
+    ${scripts}
+    <script>
+      const extract = () => new Promise(resolve => window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt' }, {}, resolve));
+      const render = response => {
+        if (response.error) throw new Error(response.error);
+        const pdf = document.createElement('div');
+        pdf.innerHTML = buildPdfHtml(response.data, 'ChatGPT', { labelLanguage: 'en' });
+        return pdf;
+      };
+      (${exercise})(extract, render).catch(e => ({ error: e.message })).then(result => {
+        document.body.dataset.result = encodeURIComponent(JSON.stringify(result));
+      });
+    </script>`);
+  const { stdout } = await promisify(execFile)(chrome, [
+    '--headless', '--dump-dom', '--virtual-time-budget=120000', '--no-first-run',
+    '--disable-background-networking', '--disable-sync', '--user-data-dir=' + join(dir, 'profile'),
+    pathToFileURL(file).href,
+  ], { timeout: 30000, windowsHide: true });
+  const encoded = stdout.match(/data-result="([^"]+)"/)?.[1];
+  assert.ok(encoded, 'Chrome did not finish the local extraction fixture');
+  const result = JSON.parse(decodeURIComponent(encoded));
+  assert.ifError(result.error);
+  return result;
+}
+
+const fixture = `<main>
   <section data-turn="user" data-testid="conversation-turn-1">Show my project plan</section>
   <section data-turn="assistant" data-testid="conversation-turn-2">
     <div aria-roledescription="carousel">
@@ -54,14 +97,10 @@ const fixture = `<!doctype html><meta charset="utf-8"><main>
     </div>
     <button id="branch" aria-label="Next response">Change branch</button>
   </section>
-</main>
-<script>
-  window.Ext = { runtime: { sendMessage: async () => ({}), onMessage: { addListener(fn) { window.listener = fn; } } } };
-  window.fetch = async () => { throw new Error('Local fixture only'); };
-</script>`;
+</main>`;
 
-// Runs inside the local page. The second carousel mounts just one slide at a time.
-async function exercise() {
+// Runs inside the local page. The last two carousels mount one slide at a time.
+async function exercise(extract, render) {
   let page = 2, step = 2, unsafeClicks = 0;
   document.querySelector('input').checked = true;
   document.addEventListener('click', e => {
@@ -93,11 +132,7 @@ async function exercise() {
       setTimeout(() => { slide.textContent = content; }, 350);
     };
   });
-  const extract = () => new Promise(resolve => window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt' }, {}, resolve));
-  const response = await extract();
-  if (response.error) throw new Error(response.error);
-  const pdf = document.createElement('div');
-  pdf.innerHTML = buildPdfHtml(response.data, 'ChatGPT', { labelLanguage: 'en' });
+  const pdf = render(await extract());
   const text = pdf.querySelector('.pdf-wrapper').textContent;
   const restored = [page, step, expand.getAttribute('aria-expanded')];
   arrows.forEach(button => { button.disabled = true; });
@@ -113,30 +148,8 @@ async function exercise() {
 }
 
 test('PDF captures hidden and lazy pages and live task states without activating tasks or branches',
-  { skip: chrome ? false : 'Set CHROME_BIN to a local Chromium executable' }, async t => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-export-test-'));
-    t.after(() => {
-      assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-    });
-    const scripts = [...require('../manifest.json').content_scripts[0].js, 'popup/pdf-template.js']
-      .filter(file => file !== 'shared/browser-api.js')
-      .map(file => `<script src="${pathToFileURL(resolve(__dirname, '..', file))}"></script>`).join('');
-    const file = join(dir, 'test.html');
-    writeFileSync(file, fixture + scripts + `<script>
-      (${exercise})().catch(e => ({ error: e.message })).then(result => {
-        document.body.dataset.result = encodeURIComponent(JSON.stringify(result));
-      });
-    </script>`);
-    const { stdout } = await promisify(execFile)(chrome, [
-      '--headless', '--dump-dom', '--virtual-time-budget=120000', '--no-first-run',
-      '--disable-background-networking', '--disable-sync', '--user-data-dir=' + join(dir, 'profile'),
-      pathToFileURL(file).href,
-    ], { timeout: 30000, windowsHide: true });
-    const encoded = stdout.match(/data-result="([^"]+)"/)?.[1];
-    assert.ok(encoded, 'Chrome did not finish the local extraction fixture');
-    const result = JSON.parse(decodeURIComponent(encoded));
-    assert.ifError(result.error);
+  browserOptions, async t => {
+    const result = await runFixture(t, fixture, exercise);
     assert.deepEqual(result.slides, ['Overview', 'Milestones', 'Step1', 'Step2', 'Step3', 'Phase1', 'Phase2', 'Phase3']);
     assert.match(result.text, /Page 3 \/ 3/);
     assert.match(result.text, /35%/);
@@ -148,4 +161,92 @@ test('PDF captures hidden and lazy pages and live task states without activating
     assert.deepEqual(result.restored, [2, 2, 'false']);
     assert.equal(result.unsafeClicks, 0);
     assert.equal(result.incomplete, 'HISTORY_INCOMPLETE');
+  });
+
+// The live transcript puts both speakers in one turn, with repeated ID markers.
+function transcriptTurn(n) {
+  return `<div data-virtualized-turn><div data-turn-key="u${n}"><div data-content-search-turn-key="u${n}">
+    <div data-talvt-turn-state="complete"><div data-turn-transcript="live">
+      <div data-open="true"><div data-transcript-key="user-message-u${n}-0">
+        <h4 class="sr-only">You said</h4>
+        <div data-accepted-prompt-id="u${n}" data-chatgpt-search-unit-key="u${n}:0:user" data-chatgpt-search-message-ids="u${n}">
+          <div data-content-search-unit-key="u${n}:0:user">Repeat question</div>
+        </div>
+      </div></div>
+      <div data-open="false" aria-hidden="true" inert>
+        <div data-turn-response="reasoning" data-chatgpt-assistant-response>Hidden reasoning</div>
+        <div data-transcript-key="old${n}" data-turn-response="answer">
+          <div data-final-response data-chatgpt-assistant-response data-chatgpt-search-message-ids="old${n}">Inactive reply</div>
+        </div>
+      </div>
+      <div data-open="true"><div data-transcript-key="a${n}" data-turn-response="answer" data-local-conversation-final-assistant="true">
+        <div data-final-response data-chatgpt-assistant-response data-content-search-unit-key="u${n}:2:assistant"
+             data-chatgpt-search-unit-key="u${n}:2:assistant" data-chatgpt-search-message-ids="a${n} a${n}">
+          <h4 class="sr-only">ChatGPT said</h4>
+          <div data-response-body="a${n}"><div data-chatgpt-selection-message-id="a${n}">
+            <div data-markdown-text-style="assistant-message"><div data-dil-source-message-id="a${n}" data-markdown-copy="contents">
+              <div data-dil-response data-dil-message-id="a${n}">
+                <h1 data-d-component="title">Plan ${n}</h1>
+                <p>Result ${n}</p>
+                <ol><li>Step ${n}</li></ol>
+                ${n === 2 ? '<label data-markdown-copy="exclude"><input type="checkbox" checked>Confirm delivery</label>' : ''}
+              </div>
+            </div></div>
+          </div></div>
+          <div data-markdown-copy="exclude">Actions <button>Copy answer</button></div>
+        </div>
+      </div></div>
+    </div></div>
+  </div></div></div>`;
+}
+
+test('live transcript outside main preserves each repeated question and its active reply exactly once',
+  browserOptions, async t => {
+    const markup = `<main></main>
+      <div data-transcript-hidden="false" data-mcp-app-scroll-host="true" class="thread-scroll-container">
+        <div data-thread-user-message-navigation-content="true"><div data-thread-find-target="conversation">
+          ${transcriptTurn(1)}${transcriptTurn(2)}
+        </div></div>
+      </div>`;
+    const result = await runFixture(t, markup, async (extract, render) => {
+      const response = await extract();
+      const pdf = render(response);
+      const file = await generateVerifiedPdf(response.data, 'ChatGPT', { labelLanguage: 'en' });
+      return {
+        header: await file.slice(0, 5).text(),
+        mime: file.type,
+        messages: response.data.messages.map(m => [m.id, m.role]),
+        contents: Array.from(pdf.querySelectorAll('.msg-content'), el => el.textContent.trim().replace(/\s+/g, ' ')),
+        task: pdf.querySelector('[data-export-task]')?.dataset.exportTask,
+      };
+    });
+    assert.deepEqual(result.messages, [['u1', 'user'], ['a1', 'assistant'], ['u2', 'user'], ['a2', 'assistant']]);
+    assert.deepEqual(result.contents, [
+      'Repeat question', 'Plan 1 Result 1 Step 1',
+      'Repeat question', 'Plan 2 Result 2 Step 2 [x] Confirm delivery',
+    ]);
+    assert.equal(result.task, 'checked');
+    assert.equal(result.header, '%PDF-');
+    assert.equal(result.mime, 'application/pdf');
+  });
+
+test('legacy author IDs and sibling attachments survive the new Markdown renderer',
+  browserOptions, async t => {
+    const result = await runFixture(t, `<main>
+      <article data-testid="conversation-turn-1">
+        <div data-message-author-role="user" data-message-id="u1">Question</div>
+      </article>
+      <article data-testid="conversation-turn-2">
+        <div data-message-author-role="assistant" data-message-id="a1">
+          <div data-markdown-text-style="assistant-message">Answer</div>
+        </div>
+        <button>Report.pdf</button>
+      </article>
+    </main>`, async (extract, render) => {
+      const response = await extract();
+      const pdf = render(response);
+      return { ids: response.data.messages.map(m => m.id), file: pdf.querySelector('[data-export-attachment]')?.textContent };
+    });
+    assert.deepEqual(result.ids, ['u1', 'a1']);
+    assert.equal(result.file, 'Report.pdf');
   });

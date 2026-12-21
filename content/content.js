@@ -72,6 +72,7 @@
       }
     } catch (_) {}
 
+    if (src === original) return '';
     try {
       const base64 = await imageToBase64(src);
       if (base64 && base64.startsWith('data:image/')) return await normalizeImageDataUrl(base64);
@@ -244,10 +245,8 @@
         '.sr-only',
         'svg',
         '[aria-hidden="true"]',
-        '[class*="skeleton"]',
-        '[class*="loading"]',
-        '[class*="spinner"]',
-        '[class*="typing"]',
+        '.skeleton, .loading, .spinner, .typing',
+        '[data-markdown-copy="exclude"]:not([data-export-interactive],img,[data-export-attachment]):not(:has([data-export-interactive],img,[data-export-attachment]))',
         '[data-state="loading"]',
       ].join(',')
     ).forEach((el) => el.remove());
@@ -289,33 +288,77 @@
   }
 
   const authorSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
-  const userSelector = '[data-message-author-role="user"], [data-turn="user"], [data-role="user"], [data-testid="user-message"]';
+  // A live transcript groups a prompt and its answer under the same data-turn-key.
+  // Search unit suffixes identify the role, not consecutive conversation indices.
+  const promptSelector = [
+    '[data-accepted-prompt-id]', '[data-transcript-key^="user-message-"]',
+    '[data-chatgpt-search-unit-key$=":user"]', '[data-content-search-unit-key$=":user"]',
+    '[data-markdown-text-style="user-message"]',
+  ].join(',');
+  const answerSelector = [
+    '[data-turn-response="answer"]', '[data-local-conversation-final-assistant="true"]',
+    '[data-final-response]', '[data-chatgpt-assistant-response]', '[data-response-body]',
+    '[data-chatgpt-search-unit-key$=":assistant"]', '[data-content-search-unit-key$=":assistant"]',
+    '[data-markdown-text-style="assistant-message"]', '[data-dil-response][data-dil-message-id]',
+  ].join(',');
+  const transcriptSelector = [promptSelector, answerSelector].join(',');
+  const userSelector = promptSelector + ',[data-message-author-role="user"], [data-turn="user"], [data-role="user"], [data-testid="user-message"]';
   const turnSelector = [
     '[data-turn="user"]', '[data-turn="assistant"]', '[data-turn-id]',
     '[data-testid^="conversation-turn-"]:not([data-testid^="conversation-turn-content"])',
   ].join(',');
   const messageSelector = [
-    turnSelector, authorSelector, '[data-role="user"]', '[data-role="assistant"]',
+    turnSelector, authorSelector, transcriptSelector, '[data-role="user"]', '[data-role="assistant"]',
     '[data-testid="user-message"]', '[data-testid="assistant-message"]', '[data-message-id]',
   ].join(',');
 
+  function transcriptId(block, role) {
+    const attributes = role === 'user' ? ['data-accepted-prompt-id'] :
+      ['data-response-body', 'data-chatgpt-selection-message-id', 'data-dil-source-message-id', 'data-dil-message-id'];
+    for (const attr of [...attributes, 'data-chatgpt-search-message-ids']) {
+      const value = (block.getAttribute(attr) || block.querySelector('[' + attr + ']')?.getAttribute(attr))?.trim();
+      if (value && value !== 'true') return value.split(/\s+/)[0];
+    }
+    return role === 'assistant' ? block.getAttribute('data-transcript-key') || '' : '';
+  }
+
   function getMessageBlocks() {
-    const root = document.querySelector('main') || document;
+    const root = document.querySelector('[data-transcript-hidden="false"] [data-thread-find-target="conversation"]') ||
+      document.querySelector('[data-thread-find-target="conversation"]:not([data-transcript-hidden="true"] *)') ||
+      document.querySelector('[data-turn-transcript="live"]')?.closest('[data-mcp-app-scroll-host]') ||
+      document.querySelector('main') || document;
+    const excluded = 'nav, aside, form, [data-transcript-hidden="true"], [data-open="false"][inert], [data-turn-response]:not([data-turn-response="answer"])';
     // A turn can be a section, div or article. Take the outer container once so
     // nested role markers and sibling file cards stay part of the same turn.
     const containers = new Set();
     for (const marker of root.querySelectorAll(messageSelector)) {
-      if (marker.closest('nav, aside, form') || marker.parentElement?.closest(messageSelector)) continue;
-      containers.add(marker.matches(turnSelector) ? marker : marker.closest('article') || marker);
+      const parent = marker.parentElement?.closest(messageSelector);
+      if (marker.closest(excluded) || (parent && root.contains(parent))) continue;
+      containers.add(marker.matches(turnSelector + ',' + transcriptSelector) ? marker : marker.closest('article') || marker);
     }
     if (!containers.size) {
       for (const node of root.querySelectorAll('article, [class*="ConversationItem"]')) {
-        if (!node.closest('nav, aside, form') && !node.parentElement?.closest('article, [class*="ConversationItem"]')) containers.add(node);
+        if (!node.closest(excluded) && !node.parentElement?.closest('article, [class*="ConversationItem"]')) containers.add(node);
       }
     }
     const blocks = [];
     for (const turn of containers) {
+      // Keep the outer message once. The answer, response body and Markdown
+      // renderer are usually nested representations of the same message.
+      const transcript = turn.matches(transcriptSelector) ? [turn] :
+        Array.from(turn.querySelectorAll(transcriptSelector)).filter((el) =>
+          !el.closest(excluded) && !turn.contains(el.parentElement.closest(transcriptSelector)));
       const authors = turn.matches(authorSelector) ? [turn] : turn.querySelectorAll(authorSelector);
+      // Older pages also use the new Markdown renderer inside an author block.
+      // Its sibling attachments and the author's message ID must stay together.
+      if (transcript.length && (!authors.length || turn.matches(transcriptSelector) || transcript.length > authors.length)) {
+        for (const block of transcript) {
+          if (block.closest('[aria-hidden="true"],[inert],[hidden]')) continue;
+          const role = block.matches(promptSelector) ? 'user' : 'assistant';
+          blocks.push({ block, extractionRoot: block, turn, role, id: transcriptId(block, role) });
+        }
+        continue;
+      }
       if (authors.length > 1) {
         for (const block of authors) blocks.push({ block, extractionRoot: block, turn });
       } else {
@@ -533,7 +576,11 @@
     return merged;
   }
 
-  async function cloneWithBase64Images(node) {
+  async function cloneWithBase64Images(node, signal, onProgress) {
+    signal.throwIfAborted();
+    // A single reply can contain many lazy panels and images. Give each new
+    // panel or media request its own inactivity window.
+    onProgress();
     await hydrateLazyMedia(node);
     const clone = node.cloneNode(true);
     const sourceElements = Array.from(node.querySelectorAll('*'));
@@ -552,6 +599,8 @@
     const count = Math.min(sourceImgs.length, cloneImgs.length);
 
     for (let i = 0; i < count; i++) {
+      signal.throwIfAborted();
+      onProgress();
       const srcImg = sourceImgs[i];
       const cloneImg = cloneImgs[i];
       try {
@@ -599,15 +648,18 @@
     }
 
     for (let i = 0; i < Math.min(sourceElements.length, cloneElements.length); i++) {
+      signal.throwIfAborted();
       const sourceElement = sourceElements[i];
       const cloneElement = cloneElements[i];
       if (!cloneElement || !clone.contains(cloneElement)) continue;
       let background = '';
       try { background = getComputedStyle(sourceElement).backgroundImage || ''; } catch (_) {}
       const match = background.match(/^url\(["']?(.+?)["']?\)$/);
+      if (!match) continue;
       const rect = sourceElement.getBoundingClientRect?.();
-      if (!match || !rect || rect.width < 80 || rect.height < 80) continue;
+      if (!rect || rect.width < 80 || rect.height < 80) continue;
       try {
+        onProgress();
         const dataUrl = await imageToBase64(match[1]);
         if (!dataUrl) continue;
         const image = document.createElement('img');
@@ -620,7 +672,8 @@
     }
     // Transform controls only after image/canvas replacement has finished using
     // the original source-to-clone element order.
-    if (copies.size) await ChatGPTInteractive.flatten(node, copies, cloneWithBase64Images);
+    signal.throwIfAborted();
+    if (copies.size) await ChatGPTInteractive.flatten(node, copies, (panel) => cloneWithBase64Images(panel, signal, onProgress));
     return clone;
   }
 
@@ -630,8 +683,8 @@
     return d.innerHTML;
   }
 
-  async function serializeWithImages(node) {
-    const clone = await cloneWithBase64Images(node);
+  async function serializeWithImages(node, signal, onProgress) {
+    const clone = await cloneWithBase64Images(node, signal, onProgress);
     const wrapper = document.createElement('div');
     wrapper.appendChild(clone);
     let html = wrapper.innerHTML;
@@ -684,6 +737,7 @@
   async function expandUserMessages() {
     const expanded = [];
     for (const button of document.querySelectorAll(':is(' + userSelector + ') :is(button, [role="button"])')) {
+      if (button.closest('[data-transcript-hidden="true"], [hidden], [inert], [aria-hidden="true"]')) continue;
       const label = (button.textContent || button.getAttribute('aria-label') || '').trim();
       if (/^(show more|read more|daha fazla göster|daha fazlasını göster|devamını göster|devamını oku)$/iu.test(label)) {
         button.click(); expanded.push(button);
@@ -695,28 +749,20 @@
     });
   }
 
-  async function extractChatGPT(cache) {
+  async function extractChatGPT(cache, report, signal) {
     const messages = [];
     const blocks = getMessageBlocks();
-    for (const { block, extractionRoot, turn } of blocks) {
-      const explicitRole = block.getAttribute('data-message-author-role') || block.getAttribute('data-turn') || block.getAttribute('data-role');
+    for (const [i, item] of blocks.entries()) {
+      signal.throwIfAborted();
+      const { block, extractionRoot, turn } = item;
+      const explicitRole = item.role || block.getAttribute('data-message-author-role') || block.getAttribute('data-turn') || block.getAttribute('data-role');
       const role = ['user', 'assistant'].includes(explicitRole) ? explicitRole :
         block.matches(userSelector) || block.querySelector(userSelector + ', [class*="user"]') ? 'user' : 'assistant';
-      const content = pickFirstMeaningful(block, [
-        '[data-message-content]',
-        '[data-testid="user-message"]',
-        '[data-testid*="conversation-turn-content"]',
-        '[class*="markdown"]',
-        '.markdown',
-        '[class*="prose"]',
-        '.whitespace-pre-wrap',
-        '[class*="text"]',
-      ]);
-      const id = block.getAttribute('data-message-id') || extractionRoot.getAttribute('data-message-id') ||
+      const id = item.id || block.getAttribute('data-message-id') || extractionRoot.getAttribute('data-message-id') ||
         block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '';
       const turnName = turn.getAttribute('data-testid') || '';
       const turnNumber = turnName.match(/^conversation-turn-(\d+)$/);
-      const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id');
+      const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id') || block.closest('[data-turn-key]')?.getAttribute('data-turn-key');
       if (!historyNodeIds.has(block)) historyNodeIds.set(block, `node-${++historyNodeSequence}`);
       const historyKey = id ? `message:${id}` : turnId && extractionRoot === turn ? `turn:${turnId}:${role}` : historyNodeIds.get(block);
       const signature = extractionRoot.outerHTML + ChatGPTTasks.signature(extractionRoot);
@@ -724,13 +770,24 @@
         messages.push(cache.get(historyKey).message);
         continue;
       }
+      const content = pickFirstMeaningful(block, [
+        '[data-message-content]',
+        '[data-testid="user-message"]',
+        '[data-testid*="conversation-turn-content"]',
+        '[data-markdown-text-style]',
+        '[class*="markdown"]',
+        '[class*="prose"]',
+        '.whitespace-pre-wrap',
+        '[class*="text"]',
+      ]);
       const interactive = extractionRoot.querySelector(ChatGPTInteractive.selector);
       if (content || interactive || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
         // ChatGPT keeps uploaded-file cards, generated images and the text in
         // sibling nodes under the same author block. Serializing only the first
         // markdown/text child permanently drops those siblings.
         const visibleText = interactive && !id ? block.innerText?.trim() : undefined;
-        const rawHtml = await serializeWithImages(extractionRoot);
+        const rawHtml = await serializeWithImages(extractionRoot, signal, () => report(i + 1, blocks.length));
+        signal.throwIfAborted();
         const html = sanitizeExtractedHtml(rawHtml);
         if (hasMeaningfulHtmlContent(html)) {
           const message = {
@@ -768,9 +825,9 @@
     const getApiMessages = () => apiRequest ??= extractChatGptApiMedia(conversationId, controller.signal);
     collectingHistory = true;
     try {
-      const { title, messages, fromApi } = await ChatGPTHistory.collect(async () => {
+      const { title, messages } = await ChatGPTHistory.collect(async (report) => {
         const restore = await expandUserMessages();
-        try { return await extractChatGPT(cache); }
+        try { return await extractChatGPT(cache, report, controller.signal); }
         finally { restore(); }
       }, conversationId && (async () => {
         // Only an empty page can use this path. Never cover up gaps in a DOM export.
@@ -778,9 +835,8 @@
         if (apiMessages[0]?.role !== 'user' || document.querySelector('[data-testid="stop-button"]')) return [];
         const recovered = mergeChatGptApiMedia([], apiMessages);
         return recovered.length === apiMessages.length ? recovered : [];
-      }));
-      const merged = fromApi ? messages : mergeChatGptApiMedia(messages, await getApiMessages());
-      return { title, messages: merged.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
+      }), async (collected) => mergeChatGptApiMedia(collected, await getApiMessages()));
+      return { title, messages: messages.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
     } finally { controller.abort(); sessionToken = ''; collectingHistory = false; cache.clear(); }
   }
 

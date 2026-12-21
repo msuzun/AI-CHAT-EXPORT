@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.3.3
+# Yayın rehberi — 1.4.1
 
 ## Paketler
 
-- `dist/chat-export-for-chatgpt-1.3.3-chromium.zip`: Chrome ve Edge için.
-- `dist/chat-export-for-chatgpt-1.3.3-firefox.zip`: Firefox masaüstü 140+ için ayrı arka plan tanımı.
-- `dist/chat-export-for-chatgpt-1.3.3-source.zip`: Kaynak incelemesi/yeniden derleme için; mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.4.1-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.4.1-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.4.1-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -49,6 +49,10 @@ Resmi yönergeler: [Chrome](https://developer.chrome.com/docs/webstore/publish/)
 Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgeleri](https://developer.apple.com/documentation/safariservices/packaging-and-distributing-safari-web-extensions-with-app-store-connect).
 
 ## İncelemeci notları
+
+### 1.4.1 — Sohbet yükleme düzeltmesi
+
+Uzantı, ChatGPT'nin aynı bölümde gösterdiği soru ve yanıtı ayrı mesajlar olarak okur. Açılır pencere aktarım aşamasını ve alınan mesaj sayısını gösterir. İlk mesajın okunması takılırsa işlem hata vererek durur. Bu güncelleme yeni izin istemez.
 
 ### 1.3.3 — Blue Argon düzeltmesi
 
