@@ -2,7 +2,7 @@
 
 Bağımsız bir uzantıdır; OpenAI ile bağlantılı değildir, OpenAI tarafından geliştirilmez veya desteklenmez. “ChatGPT” adı desteklenen hizmeti belirtir; adın kullanılması için bir marka izni alındığı iddia edilmez.
 
-ChatGPT sohbetlerini PDF, Markdown, Word, HTML ve düz metin olarak dışa aktaran Chrome uzantısı. Yalnızca `chatgpt.com` ve `chat.openai.com` üzerinde çalışır.
+ChatGPT sohbetlerini PDF, Markdown, Word, HTML, etkileşimli HTML ve düz metin olarak dışa aktaran Chrome uzantısı. Yalnızca `chatgpt.com` ve `chat.openai.com` üzerinde çalışır.
 
 ## Kurulum
 
@@ -16,6 +16,17 @@ ChatGPT sohbetlerini PDF, Markdown, Word, HTML ve düz metin olarak dışa aktar
 Sohbeti açın, yanıtın tamamlanmasını bekleyin ve uzantıdan biçimi seçip dışa aktarın. Önizleme, mesaj filtresi, pano ve toplu dışa aktarma seçenekleri korunmuştur. Toplu aktarım, sayfada yüklenmiş sohbet bağlantılarına bağlıdır.
 
 Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle değişir. Türkçe ve İngilizce desteklenir; değişiklik için tarayıcıyı yeniden başlatmak gerekmez. 1.3.2 sürümü ayrıca kod renklendirmenin kaynak metne HTML parçaları eklemesine neden olan hatayı düzeltir.
+
+### Etkileşimli HTML ve Canvas
+
+1. Sohbeti açın. Bir Canvas uygulamasını da kaydetmek istiyorsanız mümkünse güncel kaynak kodunu Canvas'ta açın.
+2. Uzantıdaki **Kaydetme biçimi** listesinden **Etkileşimli HTML (.html)** seçip **Aktar** düğmesine basın. Aynı biçim sağ tık menüsünden ve varsayılan biçim ayarından da seçilebilir.
+3. Önizlemede mesajları ve kontrolleri inceleyin. **Dışa aktar** ile `sohbet.interactive.html` dosyasını kaydedin. Tarayıcıda çift tıklayarak açılabilen bu dosya için uzantı veya ChatGPT oturumu gerekmez.
+4. Dosyada slaytlar arasında oklarla veya kaydırarak gezinin, sekmeleri değiştirin, görevleri işaretleyin, kodu kopyalayın ve görselleri büyütün. Arama simgesi, kapalı bölümler dahil mesajlarda arama yapar. Ay simgesiyle temayı değiştirebilirsiniz.
+
+**Uygulamalar** için kaydedilmiş dosyada **Kod** ile kaynağı inceleyip yalnızca güvendiğiniz örneklerde **Çalıştır** düğmesini kullanın. Uygulama dosya açılırken veya uzantının önizlemesinde çalışmaz. Her çalıştırma ayrı bir tarayıcı çerçevesinde başlar. **Yeniden başlat** uygulamayı sıfırlar. Sohbet ve görev değişiklikleri yalnızca açık kopyada kalır. Orijinal sohbet, hatırlatıcılar ve dış hizmetler değiştirilmez.
+
+Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etkin sohbet dalından çözülebilen Canvas düzenlemelerini kullanır. HTML, JavaScript ve React (JSX/TSX) desteklenir. Gerektiğinde React, React DOM ve Tailwind stilleri için yerel kod dosyaya eklenir. Başka npm paketleri, uzaktaki dosyalar, oturum ve sunucu gerektiren işlemler çevrimdışı çalışmayabilir. Erişilemeyen bir çerçevenin veya kısmen yüklü bir editörün tam kaynak kodu çıkarılamaz. Kaydedilmiş HTML, aynı konuşmaya yeni bir yapay zekâ yanıtı ekleyemez.
 
 ## Aktarım davranışı
 
@@ -34,7 +45,7 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 - Kaydırmalı yanıtlarda her slayt, görselleriyle birlikte sıralı ve numaralı bir bölüm olarak görünür. PDF sayfasına sığan bölümler mümkün olduğunca bölünmeden yerleştirilir.
 - Sekmeler ve açılır bölümler başlıklarıyla birlikte açılmış halde aktarılır. İçerik yalnızca gezinirken yükleniyorsa uzantı tanıdığı gezinme kontrollerini kullanır ve başlangıçtaki seçime geri döner.
 - Görevler ve seçimler aktarım anındaki durumlarıyla gösterilir. `[x]` işaretli, `[ ]` işaretsiz, `[-]` kısmen işaretli anlamına gelir. İlerleme değerleri ve görev düğmelerinin metinleri korunur. Aktarım görevleri çalıştırmaz veya işaretlemez.
-- Bu içerikler önizlemede ve dışa aktarma biçimlerinde statiktir. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
+- PDF ve klasik HTML gibi statik biçimler tüm bölümleri açık gösterir. Etkileşimli HTML, etkin slayt ve sekme ile seçimlerin başlangıç durumunu korur. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
 
 ## Sınırlar
 
@@ -51,6 +62,8 @@ Yayın paketleri ve kısa mağaza adımları: [PUBLISHING.md](PUBLISHING.md). Pa
 Geliştirici kontrolleri: `npm run check`, `npm test`, `npm audit`, `npm run build`. Firefox 140+ masaüstü için ayrı manifest üretilir; bu ortamda Firefox gerçek tarayıcı testi yapılamamıştır.
 
 ## Doğrulama
+
+Etkileşimli HTML testleri yerel örneklerden oluşturulan dosyayı Chrome'da yeniden açar. İlk seçimlerin korunması, mesaj filtresi, kod ve başlık kaçışları, gömülü resimler, HTML ve React sayaçları, Tailwind stilleri ve uygulamanın sohbet belgesinden yalıtılması kontrol edilir.
 
 `npm test` içindeki tarayıcı testleri yerel Chrome veya Chromium ile yeni sohbet düzeninden PDF üretimini, eski düzende eklerin korunmasını, slaytları, sekmeleri, açılır bölümleri ve görev durumlarını kontrol eder. Tarayıcı standart konumda değilse `CHROME_BIN` değişkenine çalıştırılabilir dosyanın yolunu verin. Tarayıcı bulunamazsa bu testler atlanır.
 

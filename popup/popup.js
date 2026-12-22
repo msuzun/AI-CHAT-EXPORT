@@ -8,6 +8,7 @@ const FORMATS = {
   markdown: { ext: 'md', label: 'Markdown' },
   word: { ext: 'doc', label: 'Word' },
   html: { ext: 'html', label: 'HTML' },
+  interactive: { ext: 'html', label: 'Interactive HTML' },
   txt: { ext: 'txt', label: 'Plain Text' },
 };
 
@@ -19,7 +20,9 @@ const I18N = {
     scopeLabel: 'Kapsam:',
     exportTab: 'Export',
     clipboardTab: 'Panoya Kopyala',
-    exportFormatLabel: 'Kaydetme bicimi:',
+    exportFormatLabel: 'Kaydetme biçimi:',
+    interactiveFormat: 'Etkileşimli HTML (.html)',
+    interactiveHint: 'Slaytlar, görevler ve desteklenen Canvas uygulamaları tek dosyaya kaydedilir. Kaynak kodu için Canvas editörünü açık tutun.',
     clipboardFormatLabel: 'Panoya kopyalama bicimi:',
     messageFilterLabel: 'Mesaj filtresi:',
     labelLanguageLabel: 'Etiket dili:',
@@ -50,6 +53,8 @@ const I18N = {
     exportTab: 'Export',
     clipboardTab: 'Copy to Clipboard',
     exportFormatLabel: 'Save format:',
+    interactiveFormat: 'Interactive HTML (.html)',
+    interactiveHint: 'Save slides, tasks and supported Canvas apps in one offline file. Keep the Canvas editor open to include its source.',
     clipboardFormatLabel: 'Clipboard format:',
     messageFilterLabel: 'Message filter:',
     labelLanguageLabel: 'Label language:',
@@ -126,6 +131,8 @@ function applyLanguage(language, siteName) {
     ['exportTabBtn', dict.exportTab],
     ['clipboardTabBtn', dict.clipboardTab],
     ['exportFormatLabel', dict.exportFormatLabel],
+    ['interactiveFormat', dict.interactiveFormat],
+    ['interactiveHint', dict.interactiveHint],
     ['clipboardFormatLabel', dict.clipboardFormatLabel],
     ['messageFilterLabel', dict.messageFilterLabel],
     ['labelLanguageLabel', dict.labelLanguageLabel],
@@ -333,6 +340,10 @@ async function exportToFormat(format, data, appName, exportOptions) {
       const blob = exportHtml(data, appName, exportOptions);
       return downloadFile(blob, `${baseName}.html`);
     }
+    case 'interactive': {
+      const blob = exportInteractiveHtml(data, appName, exportOptions);
+      return downloadFile(blob, `${baseName}.interactive.html`);
+    }
     case 'txt': {
       const blob = exportPlainText(data, appName, exportOptions);
       return downloadFile(blob, `${baseName}.txt`);
@@ -346,7 +357,7 @@ async function ensureContentScript(tabId) {
   try {
     await Ext.scripting.executeScript({
       target: { tabId },
-      files: ['shared/browser-api.js', 'lib/dompurify.min.js', 'content/history-loader.js', 'content/tasks.js', 'content/interactive.js', 'content/content.js'],
+      files: Ext.runtime.getManifest().content_scripts[0].js,
     });
   } catch (_) {}
 }
@@ -874,6 +885,12 @@ async function init() {
     if ([...formatSelect.options].some((o) => o.value === currentSettings.defaultFormat)) {
       formatSelect.value = currentSettings.defaultFormat;
     }
+    const interactiveHint = document.getElementById('interactiveHint');
+    function updateFormatHint() {
+      interactiveHint.hidden = formatSelect.value !== 'interactive';
+    }
+    formatSelect.addEventListener('change', updateFormatHint);
+    updateFormatHint();
     if ([...clipboardFormatSelect.options].some((o) => o.value === currentSettings.defaultClipboardFormat)) {
       clipboardFormatSelect.value = currentSettings.defaultClipboardFormat;
     }

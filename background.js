@@ -10,6 +10,7 @@ const MENU_TO_FORMAT = {
   ai_chat_export_markdown: 'markdown',
   ai_chat_export_word: 'word',
   ai_chat_export_html: 'html',
+  ai_chat_export_interactive: 'interactive',
   ai_chat_export_txt: 'txt',
 };
 
@@ -61,8 +62,8 @@ function createContextMenus() {
 async function rebuildContextMenus() {
   const { language } = await ExportSettings.load();
   const titles = language === 'en'
-    ? ['Export to PDF', 'Export to Markdown', 'Export to Word', 'Export to HTML', 'Export to plain text']
-    : ["PDF'e aktar", "Markdown'a aktar", "Word'e aktar", "HTML'e aktar", 'Düz metne aktar'];
+    ? ['Export to PDF', 'Export to Markdown', 'Export to Word', 'Export to HTML', 'Export to interactive HTML', 'Export to plain text']
+    : ["PDF'e aktar", "Markdown'a aktar", "Word'e aktar", "HTML'e aktar", "Etkileşimli HTML'e aktar", 'Düz metne aktar'];
   const create = (details) => new Promise((resolve, reject) => {
     Ext.contextMenus.create(details, () => {
       const error = Ext.runtime.lastError;
@@ -93,19 +94,19 @@ async function ensureContentScript(tabId) {
   try {
     await Ext.scripting.executeScript({
       target: { tabId },
-      files: ['shared/browser-api.js', 'lib/dompurify.min.js', 'content/history-loader.js', 'content/tasks.js', 'content/interactive.js', 'content/content.js'],
+      files: Ext.runtime.getManifest().content_scripts[0].js,
     });
   } catch (_) {}
 }
 
 
-async function extractChat(tabId, siteId) {
+async function extractChat(tabId, siteId, includeApps = false) {
 
   await ensureContentScript(tabId);
 
   const response = await Ext.tabs.sendMessage(tabId, {
     action: 'EXTRACT_CHAT',
-    siteId,
+    siteId, includeApps,
   });
   if (response?.error) throw Object.assign(new Error(response.error), { code: response.code });
   if (!response?.data?.messages?.length) throw new Error('Bu sayfada chat icerigi bulunamadi.');
@@ -171,12 +172,12 @@ async function getChatLinks(tabId, siteId) {
   return response?.links || [];
 }
 
-async function extractCurrentChat(tabId, siteId, expectedUrl = '') {
+async function extractCurrentChat(tabId, siteId, expectedUrl = '', includeApps = false) {
   let lastError = 'Bu sayfada chat icerigi bulunamadi.';
   const expected = expectedUrl ? normalizeChatUrlForCompare(expectedUrl) : '';
   for (let i = 0; i < 16; i++) {
     try {
-      const data = await extractChat(tabId, siteId);
+      const data = await extractChat(tabId, siteId, includeApps);
       const currentUrl = data?.currentUrl || '';
       const urlMatched = !expected || (currentUrl && normalizeChatUrlForCompare(currentUrl) === expected);
       const hasMessages = data?.messages?.length > 0;
@@ -244,7 +245,7 @@ function filterDataByDateRange(data, rangeStart, rangeEnd) {
   return { ...data, messages: filtered };
 }
 
-async function collectAllChatsFromLinks(tabId, siteInfo, originalUrl) {
+async function collectAllChatsFromLinks(tabId, siteInfo, originalUrl, includeApps) {
   await ensureContentScript(tabId);
   let links = await getChatLinks(tabId, siteInfo.id);
   if (originalUrl) links = uniqueUrls([originalUrl, ...links]);
@@ -260,7 +261,7 @@ async function collectAllChatsFromLinks(tabId, siteInfo, originalUrl) {
       await waitForTabComplete(tabId);
       await waitForTabUrl(tabId, url);
       await new Promise((r) => setTimeout(r, 1200));
-      const data = await extractCurrentChat(tabId, siteInfo.id, url);
+      const data = await extractCurrentChat(tabId, siteInfo.id, url, includeApps);
       chats.push({ ...data, sourceUrl: url });
     } catch (err) {
       failed.push({ url, reason: err?.message || 'Bilinmeyen hata' });
@@ -274,7 +275,7 @@ async function collectAllChatsFromLinks(tabId, siteInfo, originalUrl) {
   return { chats, failed, total: links.length };
 }
 
-async function collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems) {
+async function collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems, includeApps) {
   const chats = [];
   const failed = [];
   for (let i = 0; i < selectedBatchItems.length; i++) {
@@ -285,7 +286,7 @@ async function collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems
       await waitForTabComplete(tabId);
       await waitForTabUrl(tabId, item.href);
       await new Promise((r) => setTimeout(r, 1200));
-      const data = await extractCurrentChat(tabId, siteInfo.id, item.href);
+      const data = await extractCurrentChat(tabId, siteInfo.id, item.href, includeApps);
       chats.push({ ...data, sourceUrl: item.href });
     } catch (err) {
       failed.push({ title: item.title, reason: err?.message || 'Hata' });
@@ -294,12 +295,12 @@ async function collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems
   return { chats, failed, total: selectedBatchItems.length };
 }
 
-async function resolveDataByScopeInBackground(tabId, siteInfo, scope, exportOptions, selectedBatchItems) {
+async function resolveDataByScopeInBackground(tabId, siteInfo, scope, includeApps, selectedBatchItems) {
   await ensureContentScript(tabId);
 
   if (scope === 'all') {
     const tab = await Ext.tabs.get(tabId);
-    const result = await collectAllChatsFromLinks(tabId, siteInfo, tab?.url);
+    const result = await collectAllChatsFromLinks(tabId, siteInfo, tab?.url, includeApps);
     if (!result.chats.length) {
       const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
       throw new Error(`Hicbir sohbet islenemedi.${detail}`);
@@ -311,7 +312,7 @@ async function resolveDataByScopeInBackground(tabId, siteInfo, scope, exportOpti
 
   if (scope === 'selected') {
     if (!selectedBatchItems?.length) throw new Error('Hicbir sohbet secilmedi.');
-    const result = await collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems);
+    const result = await collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems, includeApps);
     if (!result.chats.length) {
       const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
       throw new Error(`Hicbir sohbet islenemedi.${detail}`);
@@ -321,7 +322,7 @@ async function resolveDataByScopeInBackground(tabId, siteInfo, scope, exportOpti
     return { data, infoText, previewChats: result.chats };
   }
 
-  const data = await extractCurrentChat(tabId, siteInfo.id);
+  const data = await extractCurrentChat(tabId, siteInfo.id, '', includeApps);
   return { data, infoText: 'Islem basariyla tamamlandi.', previewChats: [data] };
 }
 
@@ -369,7 +370,7 @@ Ext.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!siteInfo) return;
 
   try {
-    const data = await extractChat(tab.id, siteInfo.id);
+    const data = await extractChat(tab.id, siteInfo.id, format === 'interactive');
     await runExportInRunner(format, data, siteInfo.name);
   } catch (err) {
     console.error('Context export failed:', err?.message || err);
@@ -477,7 +478,7 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           tabId,
           siteInfo,
           scope,
-          exportOptions || {},
+          format === 'interactive',
           selectedBatchItems || []
         );
         const rangeStart = exportOptions?.dateRangeStart;

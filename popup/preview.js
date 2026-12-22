@@ -71,6 +71,7 @@ function mergeChatsForExport(chats, appName) {
   });
   return {
     title: `${appName} Tum Sohbetler (${(chats || []).length})`,
+    theme: chats?.[0]?.theme,
     messages: mergedMessages,
   };
 }
@@ -118,6 +119,10 @@ async function exportToFormat(format, data, appName, exportOptions) {
     case 'html': {
       const blob = exportHtml(data, appName, exportOptions);
       return downloadFile(blob, `${baseName}.html`);
+    }
+    case 'interactive': {
+      const blob = exportInteractiveHtml(data, appName, exportOptions);
+      return downloadFile(blob, `${baseName}.interactive.html`);
     }
     case 'txt': {
       const blob = exportPlainText(data, appName, exportOptions);
@@ -189,7 +194,9 @@ async function init() {
   const total = previewChats.length || 1;
   let page = 0;
 
-  titleEl.textContent = `${payload.appName} - ${payload.format.toUpperCase()} ${en ? 'Preview' : 'Önizleme'}`;
+  const interactive = payload.format === 'interactive';
+  const formatLabel = interactive ? (en ? 'Interactive HTML' : 'Etkileşimli HTML') : payload.format.toUpperCase();
+  titleEl.textContent = `${payload.appName} - ${formatLabel} ${en ? 'Preview' : 'Önizleme'}`;
   subtitleEl.textContent =
     payload.scope === 'all'
       ? (en ? `Batch preview (${total} conversations).` : `Toplu önizleme (${total} sohbet).`)
@@ -205,6 +212,17 @@ async function init() {
 
   function render() {
     const chat = previewChats[page] || payload.exportData;
+    if (interactive) {
+      const host = document.createElement('div');
+      host.style.height = '100%';
+      previewEl.style.padding = '0';
+      previewEl.replaceChildren(host);
+      previewInteractiveHtml(host, chat, payload.appName, exportOptions);
+      subtitleEl.textContent = en ? 'Preview changes are temporary. Apps run only in the saved file.' :
+        'Önizlemedeki değişiklikler geçicidir. Uygulamalar indirilen dosyada çalışır.';
+      updatePager();
+      return;
+    }
     previewEl.replaceChildren(DOMPurify.sanitize(renderChatPreview(chat, payload.format, payload.appName, exportOptions), { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
     updatePager();
   }

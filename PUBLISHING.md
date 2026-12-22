@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.4.1
+# Yayın rehberi — 1.5.0
 
 ## Paketler
 
-- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.4.1-chromium.zip` kullanın.
-- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.4.1-firefox.zip` kullanın.
-- `dist/chat-export-for-chatgpt-1.4.1-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.5.0-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.5.0-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.5.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -31,6 +31,7 @@ Yerel testler tüm gerçek hesap ve tarayıcıları kapsamaz. Özellikle Firefox
 3. Uzun ve görselli gerçek sohbeti sonundan başlayarak dışa aktarın; ilk/son mesajı, görselleri ve mesaj sırasını karşılaştırın.
 4. PDF, HTML, Markdown, Word ve pano aktarımını deneyin. Kaydetme penceresini iptal edip tekrar deneyin.
 5. Sağ tık aktarımını ve seçili sohbetleri deneyin. Kaynak sohbet sekmesinin yükleme sırasında değiştirilmesi halinde eksik dosya oluşmadığını kontrol edin.
+6. Etkileşimli HTML dosyasını çevrimdışı açın. Slayt, sekme, görev ve görsel kontrollerini deneyin. Yerel bir Canvas uygulamasının ancak **Çalıştır** ile başladığını ve **Yeniden başlat** ile sıfırlandığını kontrol edin.
 
 PDF raster biçimindedir; seçilebilir metin vaadinde bulunmayın. Word çıktısı `.doc` uzantılı HTML'dir; `.docx` olarak tanıtmayın. Toplu liste yalnızca sayfada bulunabilen sohbet bağlantılarını kapsar. ChatGPT arayüzü ve oturum içi uç noktaları değişebilir. Android ve Safari test edilmedi; bu sürümü mobil/Safari uyumlu olarak tanıtmayın.
 
@@ -49,6 +50,12 @@ Resmi yönergeler: [Chrome](https://developer.chrome.com/docs/webstore/publish/)
 Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgeleri](https://developer.apple.com/documentation/safariservices/packaging-and-distributing-safari-web-extensions-with-app-store-connect).
 
 ## İncelemeci notları
+
+### 1.5.0 — Etkileşimli HTML
+
+Klasik HTML seçeneği korunur. Yeni biçim, sohbeti yerel olarak çalışan tek bir HTML dosyasına kaydeder. Uzantının önizlemesinde yalnızca paketle gelen okuyucu çalışır. Desteklenen uygulama kaynakları metin olarak işlenir. Kullanıcı indirilen dosyada ayrıca **Çalıştır** seçtiğinde uygulama `sandbox="allow-scripts"` kullanan ayrı bir çerçevede açılır. Uzantı izinleri değişmedi.
+
+`scripts/canvas-bundle.mjs`, Sucrase derleyicisini ve çıktı dosyasına eklenebilen yerel React, React DOM ve Tailwind kaynaklarını `lib/canvas.min.js` içinde paketler. Uygulama kaynağına göre gereken çalışma zamanı dosyaya gömülür. Derleme, kullanılmayan geliştirme kodunu çıkarır ve dinamik kod çalıştırma kalıplarını kontrol eder.
 
 ### 1.4.1 — Sohbet yükleme düzeltmesi
 

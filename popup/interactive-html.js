@@ -1,0 +1,730 @@
+/** Portable conversation. Only our local reader is executable, never the source page. */
+(function () {
+  const messageTags = ('div section article span p br hr wbr b strong i em del s u small mark sub sup blockquote q cite ' +
+    'pre code kbd samp var time abbr ul ol li dl dt dd h1 h2 h3 h4 h5 h6 a img figure figcaption ' +
+    'table thead tbody tfoot th tr td caption colgroup col label details summary ' +
+    'math mrow mi mo mn mtext mfrac msub msup msubsup msqrt mroot mover munder munderover mtable mtr mtd mspace semantics').split(' ');
+  const messageAttrs = ['class', 'href', 'src', 'alt', 'title', 'dir', 'lang', 'colspan', 'rowspan', 'start', 'reversed', 'open',
+    ...('interactive group kind active control multiple value min max progress task task-row action slide total panel heading ' +
+      'attachment whitespace').split(' ').map(key => 'data-export-' + key)];
+
+  // A fresh allowlist keeps host IDs, signed image URLs, form state, page styles
+  // and arbitrary data attributes out of the portable document and its preview.
+  function cleanMessage(html, highlight) {
+    const fragment = DOMPurify.sanitize(html || '', {
+      RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ALLOWED_TAGS: messageTags, ALLOWED_ATTR: messageAttrs,
+      ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, FORBID_CONTENTS: ['script', 'style', 'iframe', 'template', 'form', 'textarea', 'object', 'svg'],
+    });
+    for (const element of fragment.querySelectorAll('*')) {
+      if (!element.matches('a')) element.removeAttribute('href');
+      if (!element.matches('img')) element.removeAttribute('src');
+      if (element.hasAttribute('class')) {
+        const classes = Array.from(element.classList).filter(name => /^(?:language-|lang-|katex)[\w-]*$/i.test(name));
+        element.removeAttribute('class');
+        if (classes.length) element.classList.add(...classes);
+      }
+    }
+    for (const link of fragment.querySelectorAll('a[href]')) {
+      try {
+        const url = new URL(link.getAttribute('href'));
+        if (!['https:', 'http:', 'mailto:'].includes(url.protocol) || url.username || url.password) throw new Error();
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      } catch {
+        link.removeAttribute('href');
+      }
+    }
+    for (const img of fragment.querySelectorAll('img')) {
+      if (/^data:image\/(?:png|gif|jpe?g|webp|avif|svg\+xml);base64,/i.test(img.getAttribute('src') || '')) continue;
+      const note = document.createElement('span');
+      note.dataset.exportAttachment = 'true';
+      note.textContent = '📎 ' + (img.alt || img.title || '…');
+      img.replaceWith(note);
+    }
+    if (highlight) {
+      for (const code of fragment.querySelectorAll('pre code,code[class*="language-"],code[class*="lang-"]')) {
+        const colored = highlightCodeText(code.textContent, detectCodeLanguage(code));
+        code.replaceChildren(DOMPurify.sanitize(colored, { RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] }));
+      }
+    }
+    return fragment;
+  }
+
+  function inertSource(value) {
+    const store = document.createElement('template');
+    store.content.append(document.createTextNode(value));
+    return store;
+  }
+
+  function addApps(content, apps, en) {
+    // A recovered API answer can contain a fenced app instead of a rendered pre.
+    for (const el of content.querySelectorAll('[data-export-whitespace]')) {
+      if (el.childElementCount || el.closest('pre,code')) continue;
+      const text = el.textContent;
+      const fence = /^```(html|jsx|tsx|react|javascript|js)[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gim;
+      let end = 0;
+      const parts = [];
+      for (const match of text.matchAll(fence)) {
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.className = 'language-' + match[1].toLowerCase();
+        code.textContent = match[2];
+        pre.append(code);
+        parts.push(text.slice(end, match.index), pre);
+        end = match.index + match[0].length;
+      }
+      if (parts.length) el.replaceChildren(...parts, text.slice(end));
+    }
+    // Code blocks are ordinary text until the user explicitly opens an app.
+    const candidates = new Map();
+    for (const pre of content.querySelectorAll('pre')) {
+      const code = pre.querySelector('code') || pre;
+      const source = code.textContent.trim();
+      const hint = (code.className + ' ' + pre.className).match(/(?:language-|lang-)([\w-]+)/i)?.[1]?.toLowerCase();
+      if (!source) continue;
+      if (['html', 'htm'].includes(hint) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(source)) pre.dataset.app = 'html';
+      else if (['react', 'jsx', 'tsx'].includes(hint) || /from\s*["']react["']|\bReactDOM\.createRoot\(/.test(source)) pre.dataset.app = 'react';
+      else if (['javascript', 'js'].includes(hint) && /\b(?:document|window)\./.test(source)) pre.dataset.app = 'javascript';
+      candidates.set(source, pre);
+    }
+    for (const app of apps || []) {
+      if (app.unavailable) {
+        const note = document.createElement('div');
+        note.className = 'info';
+        note.textContent = (app.title || 'Canvas') + ' · ' + (en ? 'App source unavailable. Open the code in Canvas and export again.' :
+          'Uygulama kaynağına erişilemedi. Canvas’ta kodu açıp tekrar dışa aktar.');
+        content.append(note);
+        continue;
+      }
+      if (!app.source || !['html', 'javascript', 'react'].includes(app.language)) continue;
+      const key = app.source.trim();
+      let pre = candidates.get(key);
+      if (!pre) {
+        pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.textContent = app.source;
+        pre.append(code);
+        pre.dataset.collapsed = 'true';
+        candidates.set(key, pre);
+        content.append(pre);
+      }
+      pre.dataset.app = app.language;
+      pre.dataset.appTitle = app.title || 'Canvas';
+    }
+    for (const pre of content.querySelectorAll('pre[data-app="react"]')) {
+      try {
+        const compiled = CanvasKit.compile((pre.querySelector('code') || pre).textContent);
+        pre.append(inertSource(compiled));
+      } catch (error) {
+        const dependency = error.message?.match(/^Canvas package unavailable offline: (.+)/)?.[1];
+        pre.dataset.problem = !en && dependency ? 'Bu paket çevrimdışı kullanılamıyor (' + dependency + '). Kaynak kodunu inceleyebilirsin.' :
+          (en ? 'Source only. ' : 'Yalnızca kaynak kodu. ') + error.message;
+      }
+    }
+    for (const pre of content.querySelectorAll('pre[data-app]:not([data-problem])')) {
+      const code = pre.textContent;
+      if (/tailwindcss|\b(?:class|className)=["'{][^<>\n]*(?:\b(?:bg-|text-|items-|justify-|grid-cols-|space-[xy]-|p[xy]?-\d|gap-\d|rounded-|max-w-|min-h-))/i.test(code)) {
+        pre.dataset.tailwind = 'true';
+      }
+    }
+  }
+
+  function transcript(data, appName, options) {
+    const opts = normalizeExportOptions(options);
+    const root = document.createElement('div');
+    root.className = 'reader';
+    root.lang = opts.labelLanguage === 'en' ? 'en' : 'tr';
+    root.dataset.theme = ['light', 'dark'].includes(data.theme) ? data.theme :
+      matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    const header = document.createElement('header');
+    const heading = document.createElement('h1');
+    heading.textContent = withContentDateStamp(data.title || appName, opts);
+    header.append(heading);
+    const main = document.createElement('main');
+    const thread = document.createElement('div');
+    thread.className = 'thread';
+    for (const message of data.messages || []) {
+      if (!isMessageIncluded(message.role, opts.messageFilter)) continue;
+      const block = document.createElement('article');
+      const role = ['user', 'meta'].includes(message.role) ? message.role : 'assistant';
+      block.className = 'msg-block ' + role;
+      if (role !== 'meta') block.setAttribute('aria-label', role === 'user' ? (root.lang === 'tr' ? 'Sen' : 'You') : appName);
+      const content = document.createElement('div');
+      content.className = 'msg-content';
+      content.append(cleanMessage(message.html, opts.syntaxHighlight));
+      if (role === 'assistant') addApps(content, message.apps, root.lang === 'en');
+      block.append(content);
+      thread.append(block);
+    }
+    main.append(thread);
+    root.append(header, main);
+    if (root.querySelector('pre[data-app="react"] template')) {
+      const runtime = inertSource(CanvasKit.runtime);
+      runtime.dataset.runtime = 'react';
+      root.append(runtime);
+    }
+    if (root.querySelector('pre[data-tailwind]') && globalThis.CanvasKit?.tailwind) {
+      const cssEngine = inertSource(CanvasKit.tailwind);
+      cssEngine.dataset.runtime = 'tailwind';
+      root.append(cssEngine);
+    }
+    return root;
+  }
+
+  // This function is shared by the extension preview and the standalone file.
+  // Keep it self-contained: the file has no extension APIs or dependencies.
+  function enableReader(root, launch) {
+    const en = root.lang === 'en';
+    const tr = (turkish, english) => en ? english : turkish;
+    const make = (tag, cls, text) => {
+      const el = document.createElement(tag);
+      if (cls) el.className = cls;
+      if (text != null) el.textContent = text;
+      return el;
+    };
+    const icons = {
+      panel: 'M5 3.5h14A2.5 2.5 0 0 1 21.5 6v12a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 18V6A2.5 2.5 0 0 1 5 3.5ZM9 4v16',
+      search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
+      moon: 'M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z',
+      sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+      copy: 'M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1',
+      check: 'M4 12l5 5L20 6', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7',
+      down: 'M12 4v16m-7-7 7 7 7-7', close: 'M6 6l12 12M6 18 18 6',
+    };
+    function icon(name) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', icons[name]);
+      svg.append(path);
+      return svg;
+    }
+    function button(action, label, glyph) {
+      const el = make('button');
+      el.dataset.action = action;
+      el.type = 'button';
+      el.title = label;
+      el.setAttribute('aria-label', label);
+      el.append(glyph ? icon(glyph) : label);
+      return el;
+    }
+
+    const header = root.querySelector('header');
+    const main = root.querySelector('main');
+    const messages = Array.from(main.querySelectorAll('.msg-block'));
+    const menu = button('menu', tr('Mesajlara git', 'Jump to a message'), 'panel');
+    const search = button('search', tr('Sohbette ara', 'Search conversation'), 'search');
+    const theme = button('theme', tr('Temayı değiştir', 'Switch theme'), 'moon');
+    const offline = make('span', 'offline', tr('Çevrimdışı', 'Offline'));
+    offline.title = tr('Değişiklikler yalnızca bu açık kopyada görünür.', 'Changes only affect this open copy.');
+    header.prepend(menu);
+    header.append(offline, search, theme);
+    function setTheme(value) {
+      root.dataset.theme = value;
+      theme.replaceChildren(icon(value === 'dark' ? 'sun' : 'moon'));
+    }
+    setTheme(root.dataset.theme);
+    theme.onclick = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+
+    // Index the actual message contents before inserting navigation and copy buttons.
+    const sidebar = make('aside');
+    const filter = make('input');
+    filter.type = 'search';
+    filter.placeholder = search.title;
+    filter.setAttribute('aria-label', search.title);
+    const nav = make('nav');
+    const results = make('small');
+    results.setAttribute('aria-live', 'polite');
+    sidebar.append(filter, results, nav);
+    root.append(sidebar);
+    const fold = text => text.toLocaleLowerCase(root.lang);
+    const revealCard = new WeakMap();
+    const entries = messages.map((message, index) => {
+      const text = message.textContent.replace(/\s+/g, ' ').trim() || message.querySelector('img')?.alt || tr('Görsel', 'Image');
+      const link = button('jump', text.slice(0, 180));
+      const label = message.getAttribute('aria-label') || tr('Sohbet', 'Conversation');
+      link.replaceChildren(make('small', '', (index + 1) + ' · ' + label), make('span', '', text.slice(0, 180)));
+      link.onclick = () => {
+        if (root.clientWidth < 820) toggleSidebar(false);
+        let target = message;
+        const query = fold(filter.value.trim());
+        if (query) {
+          const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            if (!fold(walker.currentNode.data).includes(query)) continue;
+            target = walker.currentNode.parentElement;
+            for (let el = target; el && el !== message; el = el.parentElement) {
+              if (el.matches('details')) el.open = true;
+              if (el.matches('pre[hidden]')) el.parentElement.querySelector('[data-action=source]')?.click();
+              revealCard.get(el)?.();
+            }
+            break;
+          }
+        }
+        target.scrollIntoView({ block: 'start' });
+        message.tabIndex = -1;
+        message.focus({ preventScroll: true });
+      };
+      nav.append(link);
+      return { link, text: fold(text) };
+    });
+    function find() {
+      const query = fold(filter.value.trim());
+      let count = 0;
+      for (const entry of entries) {
+        entry.link.hidden = !entry.text.includes(query);
+        if (!entry.link.hidden) count++;
+      }
+      results.textContent = count + tr(' mesaj', count === 1 ? ' message' : ' messages');
+    }
+    function toggleSidebar(open) {
+      sidebar.hidden = !open;
+      menu.setAttribute('aria-expanded', String(open));
+    }
+    toggleSidebar(false);
+    find();
+    menu.onclick = () => toggleSidebar(sidebar.hidden);
+    search.onclick = () => { toggleSidebar(true); filter.focus(); };
+    filter.oninput = find;
+    filter.onkeydown = event => {
+      if (event.key === 'Enter') nav.querySelector('button:not([hidden])')?.click();
+    };
+    root.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !sidebar.hidden && !root.querySelector('dialog[open]')) {
+        toggleSidebar(false);
+        menu.focus();
+      }
+    });
+
+    const notice = make('div', 'notice');
+    notice.setAttribute('role', 'status');
+    root.append(notice);
+    let noticeTimer;
+    function notify(label) {
+      clearTimeout(noticeTimer);
+      notice.textContent = label;
+      noticeTimer = setTimeout(() => { notice.textContent = ''; }, 2400);
+    }
+    const copyText = tr('Kopyala', 'Copy');
+    function copyControl(source, isCode) {
+      const btn = button('copy', copyText, 'copy');
+      if (isCode) btn.append(copyText);
+      btn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(isCode ? source.textContent : source.innerText);
+          btn.replaceChildren(icon('check'));
+          notify(tr('Kopyalandı', 'Copied'));
+          setTimeout(() => {
+            btn.replaceChildren(icon('copy'));
+            if (isCode) btn.append(copyText);
+          }, 1400);
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(source);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          notify(tr('Kopyalamak için Ctrl+C veya ⌘C kullan.', 'Press Ctrl+C or ⌘C to copy.'));
+        }
+      };
+      return btn;
+    }
+    const bottom = button('bottom', tr('Son mesaja git', 'Go to the end'), 'down');
+    root.append(bottom);
+    bottom.onclick = () => { main.scrollTop = main.scrollHeight; };
+    const updateBottom = () => { bottom.hidden = main.scrollHeight - main.clientHeight - main.scrollTop < 160; };
+    main.onscroll = updateBottom;
+    new ResizeObserver(updateBottom).observe(main.firstElementChild);
+    updateBottom();
+
+    let sequence = 0;
+    function widget(cards, tabs) {
+      const box = make('section', tabs ? 'tabs' : 'carousel');
+      cards[0].before(box);
+      const controls = make('div', 'controls');
+      let active = Math.max(0, cards.findIndex(card => card.dataset.exportActive === 'true'));
+      const choices = [];
+      const prev = button('prev', tr('Önceki sayfa', 'Previous page'), 'prev');
+      const next = button('next', tr('Sonraki sayfa', 'Next page'), 'next');
+      const count = make('span', 'counter');
+      count.setAttribute('aria-live', 'polite');
+      if (tabs) {
+        controls.setAttribute('role', 'tablist');
+        box.append(controls);
+      } else {
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', tr('Slaytlar', 'Slides'));
+      }
+      cards.forEach((card, i) => {
+        const heading = card.querySelector(':scope > [data-export-heading]');
+        const title = heading?.textContent.trim() || String(i + 1);
+        heading?.remove();
+        box.append(card);
+        revealCard.set(card, () => show(i));
+        if (tabs) {
+          const tab = button('tab', title);
+          tab.setAttribute('role', 'tab');
+          tab.id = 'tab-' + (++sequence);
+          card.id = 'panel-' + sequence;
+          tab.setAttribute('aria-controls', card.id);
+          card.setAttribute('role', 'tabpanel');
+          card.setAttribute('aria-labelledby', tab.id);
+          card.tabIndex = 0;
+          tab.onclick = () => show(i);
+          controls.append(tab);
+          choices.push(tab);
+        }
+      });
+      if (!tabs) {
+        prev.onclick = () => show(active - 1);
+        next.onclick = () => show(active + 1);
+        controls.append(prev, count, next);
+        box.append(controls);
+        box.tabIndex = 0;
+        let start;
+        box.addEventListener('touchstart', event => {
+          start = event.target.closest('.carousel') === box && event.touches.length === 1 ? event.touches[0] : null;
+        }, { passive: true });
+        box.addEventListener('touchend', event => {
+          if (!start) return;
+          const end = event.changedTouches[0];
+          const dx = end.clientX - start.clientX;
+          if (Math.abs(dx) > 48 && Math.abs(dx) > 1.5 * Math.abs(end.clientY - start.clientY)) show(active + (dx < 0 ? 1 : -1));
+          start = null;
+        }, { passive: true });
+      }
+      (tabs ? controls : box).addEventListener('keydown', event => {
+        if (event.target.closest('.carousel,.tabs') !== box || event.target.closest('input,pre,textarea')) return;
+        const targets = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: cards.length - 1 };
+        if (!Object.hasOwn(targets, event.key)) return;
+        event.preventDefault();
+        show(targets[event.key]);
+        if (tabs) choices[active].focus();
+      });
+      function show(index) {
+        active = Math.min(Math.max(0, index), cards.length - 1);
+        cards.forEach((card, i) => {
+          card.hidden = i !== active;
+          if (tabs) {
+            choices[i].setAttribute('aria-selected', String(i === active));
+            choices[i].tabIndex = i === active ? 0 : -1;
+          }
+        });
+        prev.disabled = active === 0;
+        next.disabled = active === cards.length - 1;
+        count.textContent = (active + 1) + ' / ' + cards.length;
+      }
+      show(active);
+    }
+
+    function restoreWidgets(message, index) {
+      const groups = new Map();
+      for (const card of message.querySelectorAll('section[data-export-kind]')) {
+        const kind = card.dataset.exportKind;
+        if (kind === 'details') {
+          const details = make('details');
+          details.dataset.exportPanel = 'true';
+          details.open = card.dataset.exportActive === 'true';
+          const title = card.querySelector(':scope > [data-export-heading]');
+          details.append(make('summary', '', title?.textContent || tr('Ayrıntılar', 'Details')));
+          title?.remove();
+          card.replaceWith(details);
+          details.append(...card.childNodes);
+        } else if (['tabs', 'carousel'].includes(kind)) {
+          const key = kind + '-' + card.dataset.exportGroup;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(card);
+        }
+      }
+      for (const cards of groups.values()) widget(cards, cards[0].dataset.exportKind === 'tabs');
+
+      for (const mark of message.querySelectorAll('span[data-export-task]')) {
+        const input = make('input');
+        const type = mark.dataset.exportControl;
+        input.type = type === 'radio' || (type === 'option' && !mark.dataset.exportMultiple) ? 'radio' : 'checkbox';
+        if (type === 'switch') input.setAttribute('role', 'switch');
+        if (input.type === 'radio') input.name = 'choice-' + index + '-' + mark.dataset.exportGroup;
+        input.defaultChecked = input.checked = mark.dataset.exportTask === 'checked';
+        input.indeterminate = mark.dataset.exportTask === 'mixed';
+        const row = mark.closest('[data-export-task-row]');
+        mark.replaceWith(input);
+        if (!row || row.matches('label')) continue;
+        input.setAttribute('aria-label', row.textContent.trim().slice(0, 160) || tr('Seçim', 'Choice'));
+        if (row.querySelectorAll('input,[data-export-task]').length === 1) {
+          row.addEventListener('click', e => {
+            if (!e.target.closest('input,button,a,label,summary')) input.click();
+          });
+        }
+      }
+      for (const el of message.querySelectorAll('[data-export-progress][data-export-value]')) {
+        const bar = make('progress');
+        bar.max = Number(el.dataset.exportMax) - Number(el.dataset.exportMin);
+        bar.value = Number(el.dataset.exportValue) - Number(el.dataset.exportMin);
+        bar.setAttribute('aria-label', el.textContent);
+        el.prepend(bar);
+      }
+      for (const el of message.querySelectorAll('[data-export-action]')) {
+        if (el.querySelector('input')) continue;
+        const check = make('input');
+        check.type = 'checkbox';
+        check.title = tr('Bu kopyada tamamlandı olarak işaretle', 'Mark complete in this copy');
+        check.setAttribute('aria-label', check.title + ' · ' + el.textContent);
+        el.prepend(check);
+      }
+    }
+
+    function codeBlock(pre) {
+      const code = pre.querySelector('code') || pre;
+      const language = (code.className + ' ' + pre.className).match(/(?:language-|lang-)([\w+#-]+)/i)?.[1];
+      const block = make('div', 'code');
+      pre.before(block);
+      const bar = make('div', 'code-bar');
+      bar.append(make('strong', '', pre.dataset.appTitle || language || tr('Kod', 'Code')), copyControl(code, true));
+      block.append(bar, pre);
+      if (!pre.dataset.app) return;
+      const source = button('source', tr('Kod', 'Code'));
+      source.onclick = () => {
+        pre.hidden = !pre.hidden;
+        source.setAttribute('aria-expanded', String(!pre.hidden));
+      };
+      pre.hidden = pre.dataset.collapsed === 'true';
+      source.setAttribute('aria-expanded', String(!pre.hidden));
+      bar.append(source);
+      if (pre.dataset.problem) {
+        block.append(make('div', 'info', pre.dataset.problem));
+        return;
+      }
+      if (!launch) {
+        block.append(make('div', 'info', tr('Uygulamayı indirdiğin dosyada çalıştırabilirsin.', 'Run this app in the saved file.')));
+        return;
+      }
+      const run = button('run', tr('Çalıştır', 'Run'));
+      run.onclick = () => {
+        const dialog = make('dialog', 'app-window');
+        const toolbar = make('div', 'code-bar');
+        const close = button('close', tr('Kapat', 'Close'), 'close');
+        const restart = button('restart', tr('Yeniden başlat', 'Restart'));
+        const title = bar.firstElementChild.textContent;
+        toolbar.append(make('strong', '', title), restart, close);
+        dialog.append(toolbar);
+        root.append(dialog);
+        const start = () => {
+          dialog.querySelector('iframe')?.remove();
+          const compiled = pre.querySelector('template')?.content.textContent;
+          const runtime = compiled && root.querySelector('template[data-runtime=react]')?.content.textContent;
+          const tailwind = pre.dataset.tailwind && root.querySelector('template[data-runtime=tailwind]')?.content.textContent;
+          const frame = launch(pre.dataset.app, compiled || code.textContent, runtime, tailwind);
+          frame.title = title;
+          dialog.append(frame);
+        };
+        close.onclick = () => dialog.close();
+        restart.onclick = start;
+        dialog.onclose = () => dialog.remove();
+        dialog.showModal();
+        start();
+      };
+      bar.append(run);
+      block.append(make('div', 'info', tr('Yalnızca güvendiğin kodu çalıştır. Haricî kaynaklar yüklenmez.',
+        'Only run code you trust. External resources are blocked.')));
+    }
+
+    const zoom = make('dialog', 'zoom');
+    const closeZoom = button('close', tr('Kapat', 'Close'), 'close');
+    closeZoom.onclick = () => zoom.close();
+    zoom.onclick = event => { if (event.target === zoom) zoom.close(); };
+    root.append(zoom);
+    messages.forEach((message, index) => {
+      restoreWidgets(message, index);
+      const content = message.querySelector('.msg-content');
+      content.querySelectorAll('pre').forEach(codeBlock);
+      for (const image of content.querySelectorAll('img')) {
+        if (image.closest('a[href]')) continue;
+        const open = button('zoom', image.alt || tr('Görseli büyüt', 'Enlarge image'));
+        image.replaceWith(open);
+        open.replaceChildren(image);
+        open.onclick = () => {
+          zoom.replaceChildren(closeZoom, image.cloneNode());
+          zoom.showModal();
+        };
+      }
+      if (!message.matches('.meta')) message.append(copyControl(content, false));
+    });
+  }
+
+  // Only the downloaded file uses this factory. The preview never executes
+  // authored code. A new opaque-origin frame is discarded on close or restart.
+  function appLauncher(nonce) {
+    return (language, source, runtime, tailwind) => {
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'");
+      const html = language === 'html' ? source : '<div id="root"></div>';
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('base,meta[http-equiv],link,iframe,object,embed,script[src]').forEach(el => el.remove());
+      const policy = doc.createElement('meta');
+      policy.httpEquiv = 'Content-Security-Policy';
+      policy.content = "default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'nonce-" +
+        nonce + "'; base-uri 'none'; form-action 'none'; frame-src 'none'";
+      doc.head.prepend(policy);
+      const script = text => {
+        const el = doc.createElement('script');
+        el.setAttribute('nonce', nonce);
+        el.textContent = text.replace(/<\/script/gi, '<\\/script');
+        return el;
+      };
+      if (tailwind) policy.after(script(tailwind));
+      policy.after(script('window.addEventListener("error",function(e){const p=document.createElement("pre");p.textContent=e.message; (document.body||document.documentElement).append(p)})'));
+      for (const el of doc.querySelectorAll('script')) el.setAttribute('nonce', nonce);
+      if (language === 'html') {
+        // Legacy onclick handlers need a nonce-bearing script under the file CSP.
+        let id = 0;
+        const handlers = [];
+        for (const el of doc.querySelectorAll('*')) {
+          for (const attr of Array.from(el.attributes)) {
+            if (!/^on[a-z]+$/i.test(attr.name)) continue;
+            el.removeAttribute(attr.name);
+            if (!el.hasAttribute('data-local-event')) el.setAttribute('data-local-event', String(++id));
+            const key = el.getAttribute('data-local-event');
+            if (/^\d+$/.test(key)) handlers.push('document.querySelector("[data-local-event=\\"' + key +
+              '\\"]").' + attr.name + '=function(event){\n' + attr.value + '\n};');
+          }
+        }
+        if (handlers.length) doc.body.append(script(handlers.join('\n')));
+      } else {
+        if (language === 'react') doc.body.append(script(runtime));
+        doc.body.append(script(source));
+      }
+      frame.srcdoc = '<!doctype html>' + doc.documentElement.outerHTML;
+      return frame;
+    };
+  }
+
+  const styles = `
+.reader {
+  --bg:#fff; --fg:#151515; --muted:#666; --soft:#f4f4f4; --line:#e6e6e6; --hover:#ebebeb; --link:#1462be;
+  color-scheme:light; font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  background:var(--bg); color:var(--fg); display:grid; grid-template:58px minmax(0,1fr)/auto minmax(0,1fr);
+  width:100%; height:100%; position:relative; isolation:isolate; container-type:inline-size;
+}
+.reader[data-theme=dark] {
+  color-scheme:dark; --bg:#212121; --fg:#ececec; --muted:#aaa; --soft:#303030; --hover:#3b3b3b; --line:#424242; --link:#8ac2ff;
+}
+* {box-sizing:border-box}
+[hidden],template {display:none!important}
+button,input,summary {font:inherit; color:inherit}
+button,summary,input:is([type=checkbox],[type=radio]),[data-export-task-row] {cursor:pointer}
+button {border:0;background:transparent;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px;border-radius:9px;line-height:1.3;font-size:13px}
+button:hover:not(:disabled) {background:var(--hover)}
+button:disabled {opacity:.28;cursor:default}
+:focus-visible {outline:2px solid var(--link);outline-offset:2px}
+button svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;flex:none}
+header,.code-bar,.controls {display:flex;align-items:center;gap:6px}
+header {grid-column:1/-1;padding:0 16px;border-bottom:1px solid var(--line)}
+header h1,.code-bar strong {margin:0 auto 0 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+header h1 {font-size:16px;padding:0 6px}
+.offline {color:var(--muted);font-size:12px;white-space:nowrap;margin-right:6px}
+.offline:before {content:"";display:inline-block;border-radius:100%;background:#16a37f;width:7px;height:7px;margin-right:6px}
+aside {grid-area:2/1;width:278px;display:flex;flex-direction:column;padding:15px 10px;gap:10px;background:var(--soft);border-right:1px solid var(--line);z-index:2}
+aside input {min-width:0;width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);font-size:14px;padding:9px 12px}
+small {font-size:12px;color:var(--muted)}
+aside>small {padding:0 9px}
+nav {overflow:auto}
+nav button {display:block;text-align:left;width:100%;padding:10px;line-height:1.55}
+nav span {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+main {grid-area:2/2;overflow:auto;min-width:0;scroll-padding:20px}
+.thread {max-width:816px;padding:28px 24px 80px;margin:auto}
+.msg-block {margin-bottom:28px;display:flex;flex-direction:column;align-items:flex-start;overflow-wrap:anywhere}
+.msg-content {width:100%;max-width:100%;min-width:0}
+.user {align-items:flex-end;margin-top:12px}
+.user .msg-content {width:fit-content;max-width:80%;background:var(--soft);padding:11px 19px;border-radius:22px}
+.msg-block>[data-action=copy] {margin-top:4px;color:var(--muted)}
+.msg-block>[data-action=copy] svg {width:16px;height:16px}
+.meta {border-bottom:1px solid var(--line);padding-bottom:10px}
+.meta p {color:var(--muted);font-size:13px}
+.msg-content :is(h1,h2,h3,h4,h5,h6) {line-height:1.35;margin:1.25em 0 .6em;font-weight:650}
+.msg-content h1 {font-size:1.48em}.msg-content h2 {font-size:1.3em}.msg-content h3 {font-size:1.12em}
+p {margin:.85em 0}
+.msg-content :is(h1,h2,h3,h4,p,ol,ul):first-child {margin-top:0}
+.msg-content :is(h1,h2,h3,h4,p,ol,ul):last-child {margin-bottom:0}
+a {color:var(--link);text-underline-offset:3px}
+blockquote {margin:1em 0;padding:0 1em;border-left:3px solid var(--line)}
+ul,ol {padding-inline-start:1.65em}li {margin:.32em 0}li::marker {font-weight:600}
+hr {border:0;border-top:1px solid var(--line);margin:1.6em 0}
+table {display:block;overflow:auto;border-collapse:collapse;margin:1em 0;font-size:.93em}
+th,td {border-bottom:1px solid var(--line);padding:9px 14px 9px 0;text-align:start}
+[data-export-whitespace] {white-space:pre-wrap}
+[data-export-attachment] {display:inline-flex;margin:6px 4px 6px 0;padding:8px 14px;border:1px solid var(--line);border-radius:12px;font-size:14px}
+.msg-content img {max-width:100%;height:auto;border-radius:13px}
+[data-action=zoom] {display:block;max-width:100%;padding:0;cursor:zoom-in}
+[data-action=zoom] img {display:block}
+.code,details,.carousel,.tabs {border-radius:15px;border:1px solid var(--line);margin:14px 0;overflow:hidden}
+.code,code {background:var(--soft)}
+pre,code {font:14px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
+:not(pre)>code {padding:.12em .32em;border-radius:5px;font-size:.89em}
+pre {margin:0;padding:15px 17px;white-space:pre;overflow:auto}
+.code-bar {font-size:13px;padding:7px 12px 7px 16px;border-bottom:1px solid var(--line)}
+.code-bar svg {width:15px;height:15px}
+.code-bar [data-action=run] {color:var(--bg);background:var(--fg);padding:7px 14px;border-radius:18px}
+.code-bar [data-action=run]:hover {background:var(--fg);opacity:.85}
+.info {padding:9px 16px;color:var(--muted);font-size:13px}
+.tok-kw {color:light-dark(#7723af,#d8a4ff)}.tok-str {color:light-dark(#086841,#88dfa7)}
+.tok-num {color:light-dark(#b24809,#ffb987)}.tok-com {color:var(--muted);font-style:italic}
+details {padding:12px 16px}summary {font-weight:600}details[open] summary {margin-bottom:10px}
+section[data-export-slide],section[data-export-panel] {padding:18px}
+.controls {padding:8px;overflow-x:auto}
+.carousel .controls {border-top:1px solid var(--line);justify-content:center}
+.counter {font-size:13px;font-variant-numeric:tabular-nums;text-align:center;min-width:56px;color:var(--muted)}
+.controls[role=tablist] {border-bottom:1px solid var(--line)}
+[role=tab] {flex:none;padding:9px 16px;font-weight:500;font-size:14px;color:var(--muted)}
+[role=tab][aria-selected=true] {background:var(--soft);color:var(--fg);font-weight:600}
+[data-export-task-row],[data-export-action],[data-export-progress] {display:block;margin:8px 0}
+[data-export-task-row]:has(input[type=checkbox]:checked:not([role=switch])) {color:var(--muted);text-decoration:line-through}
+input,progress {accent-color:#119676}
+input:is([type=checkbox],[type=radio]) {width:17px;height:17px;margin:0 9px 0 0;vertical-align:-3px}
+input[role=switch] {appearance:none;background:#999;border-radius:20px;width:32px;padding:2px}
+input[role=switch]:checked {background:#119676}
+input[role=switch]:before {content:"";display:block;background:white;width:13px;height:13px;border-radius:50%}
+input[role=switch]:checked:before {margin-left:auto}
+progress {vertical-align:middle;margin-right:10px;max-width:60%}
+[data-action=bottom],.notice:not(:empty) {position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:var(--bg);border:1px solid var(--line);border-radius:22px;box-shadow:0 3px 14px #0001}
+.notice:not(:empty) {padding:8px 16px;font-size:14px;z-index:3;background:var(--fg);color:var(--bg)}
+[data-action=bottom] {left:auto;right:max(16px,calc((100% - 930px)/2));transform:none}
+dialog {border:1px solid var(--line);border-radius:18px;color:var(--fg);background:var(--bg);padding:0;max-width:96vw;max-height:94vh}
+dialog::backdrop {background:rgba(0,0,0,.68)}
+.zoom img {display:block;max-height:88vh;max-width:94vw}
+.zoom button {position:absolute;top:10px;right:10px;background:var(--bg);border:1px solid var(--line)}
+.app-window[open] {width:1200px;height:90vh;display:flex;flex-direction:column}
+iframe {display:block;width:100%;flex:1;min-height:0;border:0;background:#fff;color-scheme:light}
+@container(max-width:820px) {aside {position:absolute;inset:0 auto 0 0;width:min(310px,95cqw);box-shadow:0 8px 14px #0002}}
+@container(max-width:540px) {header {padding:0 8px;gap:1px}.offline {font-size:0}.thread {padding:16px}.user .msg-content {max-width:90%}.code-bar {gap:2px}}
+@media print { .reader,main {display:block;height:auto;overflow:visible;container-type:normal}aside,button:not([data-action=zoom]),.controls,.notice,.offline {display:none!important} }
+`;
+
+  globalThis.previewInteractiveHtml = function (host, data, appName, options) {
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = styles;
+    const root = transcript(data, appName, options);
+    shadow.append(style, root);
+    enableReader(root);
+  };
+
+  globalThis.exportInteractiveHtml = function (data, appName, options) {
+    const root = transcript(data, appName, options);
+    const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
+    const title = escapeHtml(root.querySelector('h1').textContent);
+    const csp = "default-src 'none'; img-src data: blob:; font-src data:; media-src data: blob:; style-src 'unsafe-inline'; " +
+      "script-src 'nonce-" + nonce + "'; frame-src about:; base-uri 'none'; form-action 'none'; object-src 'none'";
+    const start = '(' + enableReader.toString() + ')(document.querySelector(".reader"),(' +
+      appLauncher.toString() + ')(document.currentScript.nonce));';
+    return new Blob([
+      '<!doctype html><html lang="' + root.lang + '"><head><meta charset="utf-8">',
+      '<meta http-equiv="Content-Security-Policy" content="' + csp + '">',
+      '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">',
+      '<title>' + title + '</title><style>html,body{height:100%;margin:0}</style><style>', styles, '</style></head><body>',
+      root.outerHTML, '<script nonce="' + nonce + '">', start, '</script></body></html>',
+    ], { type: 'text/html;charset=utf-8' });
+  };
+})();

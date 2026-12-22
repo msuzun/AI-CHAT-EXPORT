@@ -32,11 +32,18 @@
     return Array.from(root.querySelectorAll(native), (control) => marks[state(control)]).join('');
   }
 
-  function progressText(control) {
+  function progressText(control, meter) {
+    const native = control.matches('progress');
+    const value = native ? control.value : Number(control.getAttribute('aria-valuenow') ?? NaN);
+    const max = native ? control.max : Number(control.getAttribute('aria-valuemax') || 100);
+    const min = native ? 0 : Number(control.getAttribute('aria-valuemin') || 0);
+    if ([value, min, max].every(Number.isFinite) && max > min && value >= min && value <= max) {
+      meter.dataset.exportValue = value;
+      meter.dataset.exportMin = min;
+      meter.dataset.exportMax = max;
+    }
     const text = control.getAttribute('aria-valuetext');
     if (text) return text;
-    const value = control.matches('progress') ? control.value : Number(control.getAttribute('aria-valuenow'));
-    const max = control.matches('progress') ? control.max : Number(control.getAttribute('aria-valuemax') || 100);
     if (max === 1) return Math.round(value * 100) + '%';
     return max === 100 ? value + '%' : value + ' / ' + max;
   }
@@ -81,7 +88,26 @@
     return labelled ? '' : control.getAttribute('aria-label') || control.getAttribute('title') || '';
   }
 
-  function flatten(root, copies) {
+  function describeControl(marker, control, root, groups, nextGroup) {
+    const type = control.matches('input[type=radio],[role=radio]') ? 'radio' :
+      control.matches('[role=option]') ? 'option' : control.matches('[role=switch]') ? 'switch' : 'checkbox';
+    marker.dataset.exportControl = type;
+    if (type !== 'radio' && type !== 'option') return;
+
+    // Preserve exclusivity without copying source field names or values.
+    const scope = control.closest(type === 'radio' ? '[role=radiogroup]' : '[role=listbox]');
+    const owner = scope || (control.matches(native) ? (control.name ? control.form || root : control) :
+      control.closest('fieldset,[role=group]') || control.parentElement);
+    if (!groups.has(owner)) groups.set(owner, new Map());
+    const members = groups.get(owner);
+    const key = type + ':' + (control.getAttribute('name') || '');
+    if (!members.has(key)) members.set(key, nextGroup());
+    marker.dataset.exportGroup = members.get(key);
+    if (type === 'option' && scope?.getAttribute('aria-multiselectable') === 'true') marker.dataset.exportMultiple = 'true';
+  }
+
+  function flatten(root, copies, nextGroup) {
+    const groups = new Map();
     for (const control of root.querySelectorAll(selector)) {
       if (!copies.has(control) || control.closest(excluded)) continue;
       if (control.matches('input') && !control.matches(native)) continue;
@@ -99,7 +125,7 @@
         const meter = document.createElement('span');
         meter.setAttribute('data-export-progress', 'true');
         meter.setAttribute('data-export-interactive', 'task');
-        const amount = progressText(control);
+        const amount = progressText(control, meter);
         meter.textContent = label.includes(amount) ? label : [label, amount].filter(Boolean).join(' ');
         copy.replaceWith(meter);
         copies.set(control, meter);
@@ -118,6 +144,7 @@
 
       const marker = document.createElement('span');
       marker.setAttribute('data-export-task', value);
+      describeControl(marker, control, root, groups, nextGroup);
       marker.textContent = marks[value];
       const linked = Array.from(control.labels || []).find((el) => root.contains(el));
       const hasOwnText = hasText(copy);

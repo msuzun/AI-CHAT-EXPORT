@@ -26,5 +26,5 @@ for(const file of files) {
 for(const script of manifest.content_scripts.flatMap(c=>c.js)) await access(join(root,script));
 assert(!manifest.permissions.includes('identity'));
 assert(!manifest.oauth2);
-assert.deepEqual(manifest.content_scripts[0].js,['shared/browser-api.js','lib/dompurify.min.js','content/history-loader.js','content/tasks.js','content/interactive.js','content/content.js']);
+assert.deepEqual(manifest.content_scripts[0].js,['shared/browser-api.js','lib/dompurify.min.js','content/history-loader.js','content/tasks.js','content/interactive.js','content/app-capture.js','content/canvas-history.js','content/content.js']);
 console.log('Runtime syntax, references, manifest and removed cloud permissions: PASS');

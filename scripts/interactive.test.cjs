@@ -134,6 +134,12 @@ async function exercise(extract, render) {
   });
   const pdf = render(await extract());
   const text = pdf.querySelector('.pdf-wrapper').textContent;
+  const groups = new Map();
+  for (const card of pdf.querySelectorAll('[data-export-kind]')) {
+    const { exportGroup, exportKind, exportActive } = card.dataset;
+    if (!groups.has(exportGroup)) groups.set(exportGroup, [exportKind]);
+    groups.get(exportGroup).push(exportActive === 'true');
+  }
   const restored = [page, step, expand.getAttribute('aria-expanded')];
   arrows.forEach(button => { button.disabled = true; });
   const incomplete = await extract();
@@ -142,6 +148,7 @@ async function exercise(extract, render) {
     tasks: Array.from(pdf.querySelectorAll('[data-export-task]'), el => el.dataset.exportTask),
     labels: text.match(/Research|Design|Review/g),
     panels: Array.from(pdf.querySelectorAll('[data-export-panel]'), el => el.textContent.match(/Cost|Budget|Schedule|Deadline|Notes|Read these|Details|Full description/g)),
+    groups: Array.from(groups.values()),
     text,
     restored, unsafeClicks, incomplete: incomplete.code,
   };
@@ -158,9 +165,102 @@ test('PDF captures hidden and lazy pages and live task states without activating
     assert.deepEqual(result.tasks, ['checked', 'unchecked', 'mixed']);
     assert.deepEqual(result.labels, ['Research', 'Design', 'Review']);
     assert.deepEqual(result.panels, [['Cost', 'Budget'], ['Schedule', 'Deadline'], ['Notes', 'Read these'], ['Details', 'Full description']]);
+    assert.deepEqual(result.groups, [
+      ['carousel', true, false], ['tabs', true, false], ['details', false], ['details', false],
+      ['carousel', false, true, false], ['carousel', false, true, false],
+    ]);
     assert.deepEqual(result.restored, [2, 2, 'false']);
     assert.equal(result.unsafeClicks, 0);
     assert.equal(result.incomplete, 'HISTORY_INCOMPLETE');
+  });
+
+test('offline controls retain live types, choice groups and progress without exposing form values',
+  browserOptions, async t => {
+    const controls = `<main><section data-turn="user">Choose</section><section data-turn="assistant">
+      <details open><summary>Options</summary>
+        <form>
+          <label><input type="radio" name="private-group" value="private-value" checked>One</label>
+          <label><input type="radio" name="private-group">Two</label>
+          <label><input type="radio" name="private-other">Three</label>
+        </form>
+        <form><label><input type="radio" name="private-group" checked>Four</label></form>
+        <div role="radiogroup"><button role="radio" aria-checked="false">A</button><button role="radio" aria-checked="true">B</button></div>
+        <div role="listbox" aria-multiselectable="true"><div role="option" aria-selected="true">X</div><div role="option">Y</div></div>
+        <button role="switch" aria-checked="true">Enabled</button>
+        <progress value="3" max="7"></progress>
+      </details>
+    </section></main>`;
+    const result = await runFixture(t, controls, async (extract, render) => {
+      const response = await extract();
+      const pdf = render(response);
+      const choices = Array.from(pdf.querySelectorAll('[data-export-task]'), el => el.dataset);
+      const meter = pdf.querySelector('[data-export-progress]').dataset;
+      const ids = choices.map(c => c.exportGroup);
+      return {
+        types: choices.map(c => c.exportControl),
+        groups: ids.slice(0, 8).map(id => ids.indexOf(id)),
+        multi: choices.filter(c => c.exportMultiple === 'true').length,
+        progress: [meter.exportMin, meter.exportValue, meter.exportMax],
+        open: pdf.querySelector('[data-export-kind=details]').dataset.exportActive,
+        privateField: response.data.messages[1].html.includes('private-'),
+      };
+    });
+    assert.deepEqual(result.types, ['radio', 'radio', 'radio', 'radio', 'radio', 'radio', 'option', 'option', 'switch']);
+    assert.deepEqual(result.groups, [0, 0, 2, 3, 4, 4, 6, 6]);
+    assert.equal(result.multi, 2);
+    assert.deepEqual(result.progress, ['0', '3', '7']);
+    assert.equal(result.open, 'true');
+    assert.equal(result.privateField, false);
+  });
+
+test('app capture reads local frame sources and mounted Canvas lines without loading remote frames or drafts',
+  browserOptions, async t => {
+    const encoded = Buffer.from('<h1>İzmir</h1>').toString('base64');
+    const markup = `<main data-thread-find-target="conversation">
+      <section data-turn="assistant">
+        <iframe title="Button" srcdoc="&lt;button&gt;Start&lt;/button&gt;"></iframe>
+        <iframe title="City" src="data:text/html;charset=utf-8;base64,${encoded}"></iframe>
+        <iframe title="Panel" src="data:text/html,%3Cp%3EPanel%3C%2Fp%3E"></iframe>
+        <iframe title="Video player" srcdoc="&lt;div&gt;Ignore&lt;/div&gt;"></iframe>
+        <div data-artifact-type="code/javascript" data-artifact-title="Counter">
+          <pre><code>let counter = 1;</code></pre>
+        </div>
+        <pre><code class="language-js">ordinaryCodeSample()</code></pre>
+      </section>
+    </main>
+    <aside data-canvas-version="3" data-canvas-title="Page" data-language="jsx">
+      <div class="cm-content" contenteditable="true" role="textbox">
+        <div class="cm-line"><span>export default function Page() {</span></div>
+        <div class="cm-line"><br></div>
+        <div class="cm-line">  return &lt;main /&gt;;</div><div class="cm-line">}</div>
+      </div>
+    </aside>
+    <div data-testid="code-editor" data-language="html"><div class="cm-content">
+      <div class="cm-line">partial</div><div class="cm-gap"></div></div></div>
+    <form><div data-code-editor data-language="js">Private draft</div></form>
+    <div class="cm-content" contenteditable="true">Private draft</div>
+    <aside data-canvas-type="code/html" hidden><pre>Old version</pre></aside>`;
+    const result = await runFixture(t, markup, async () => {
+      const opaque = document.createElement('iframe');
+      opaque.title = 'App preview';
+      opaque.src = 'https://example.invalid/?token=private';
+      return {
+        apps: ChatGPTAppCapture.within(document.querySelector('[data-turn=assistant]')),
+        opaque: ChatGPTAppCapture.within(opaque),
+        canvas: ChatGPTAppCapture.openCanvas(),
+      };
+    });
+    assert.deepEqual(result.apps, [
+      { title: 'Button', language: 'html', source: '<button>Start</button>' },
+      { title: 'City', language: 'html', source: '<h1>İzmir</h1>' },
+      { title: 'Panel', language: 'html', source: '<p>Panel</p>' },
+      { title: 'Counter', language: 'javascript', source: 'let counter = 1;' },
+    ]);
+    assert.deepEqual(result.opaque, [{ title: 'App preview', unavailable: true }]);
+    assert.deepEqual(result.canvas, [
+      { title: 'Page', language: 'react', source: 'export default function Page() {\n\n  return <main />;\n}' },
+      { title: 'Canvas', unavailable: true },
+    ]);
   });
 
 // The live transcript puts both speakers in one turn, with repeated ID markers.

@@ -2,8 +2,10 @@ import { build } from 'esbuild';
 import { mkdir, readFile, writeFile, cp, readdir, rm } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { localOnlyPdfPlugin, assertLocalPdfBundle } from './pdf-local-only.mjs';
+import { buildCanvasBundle } from './canvas-bundle.mjs';
 const root = resolve(import.meta.dirname, '..');
 await mkdir(join(root, 'lib'), { recursive: true });
+await buildCanvasBundle(root);
 await build({ absWorkingDir: root, entryPoints: ['scripts/pdf-entry.js'], bundle: true, minify: true, format: 'iife', platform: 'browser', target: ['chrome120', 'firefox140'], outfile: 'lib/html2pdf.bundle.min.js', legalComments: 'external',
   plugins: [localOnlyPdfPlugin, { name: 'native-global-this', setup(bundler) {
     // Both minimum browser versions implement globalThis; exclude core-js's

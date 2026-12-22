@@ -276,6 +276,7 @@
       if (el.tagName === 'DETAILS') el.setAttribute('open', '');
       for (const attr of Array.from(el.attributes)) {
         if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+        if (/^data-(?:(?:canvas|artifact|code)-source|source-code)$/.test(attr.name)) el.removeAttribute(attr.name);
         if (['href','src','xlink:href','action','formaction'].includes(attr.name)) {
           try {
             const url = new URL(attr.value, location.href);
@@ -456,7 +457,7 @@
     return nodeId === null ? path.reverse() : [];
   }
 
-  async function extractChatGptApiMedia(conversationId, signal) {
+  async function extractChatGptApiMedia(conversationId, signal, canvas) {
     if (!conversationId) return [];
     try {
       const response = await chatGptFetch(`/backend-api/conversation/${encodeURIComponent(conversationId)}`, signal);
@@ -464,6 +465,17 @@
       const conversation = await response.json();
       if ([conversation.id, conversation.conversation_id].some((id) => id && id !== conversationId)) return [];
       const path = getConversationPath(conversation.mapping, conversation.current_node);
+      if (canvas) {
+        // Keep each final Canvas in the originating exchange, even when the
+        // tool call has no corresponding visible author block.
+        const prompts = new Map();
+        let promptId;
+        for (const item of path) {
+          if (item.author?.role === 'user') promptId = item.id;
+          prompts.set(item.id, promptId);
+        }
+        canvas.history = ChatGPTCanvasHistory.read(path).map(({ id, ...app }) => ({ app, promptId: prompts.get(id) }));
+      }
       const result = [];
       for (const message of path) {
         signal.throwIfAborted();
@@ -560,7 +572,7 @@
       });
       if (mediaBlock.childNodes.length) holder.appendChild(mediaBlock);
       return { ...message, html: holder.innerHTML };
-    }).filter((message) => hasMeaningfulHtmlContent(message.html));
+    }).filter((message) => message.apps?.length || hasMeaningfulHtmlContent(message.html));
     // Retain visible content not represented by the optional backend response.
     if (messages.some((message) => !used.has(message))) {
       const byId = new Map(merged.filter((m) => m.id).map((m) => [m.id, m]));
@@ -576,7 +588,7 @@
     return merged;
   }
 
-  async function cloneWithBase64Images(node, signal, onProgress) {
+  async function cloneWithBase64Images(node, signal, onProgress, groups = { count: 0 }) {
     signal.throwIfAborted();
     // A single reply can contain many lazy panels and images. Give each new
     // panel or media request its own inactivity window.
@@ -673,7 +685,11 @@
     // Transform controls only after image/canvas replacement has finished using
     // the original source-to-clone element order.
     signal.throwIfAborted();
-    if (copies.size) await ChatGPTInteractive.flatten(node, copies, (panel) => cloneWithBase64Images(panel, signal, onProgress));
+    if (copies.size) {
+      // All panels in one message, including those mounted later, share the same ID sequence.
+      const capture = (panel) => cloneWithBase64Images(panel, signal, onProgress, groups);
+      await ChatGPTInteractive.flatten(node, copies, capture, () => ++groups.count);
+    }
     return clone;
   }
 
@@ -749,7 +765,7 @@
     });
   }
 
-  async function extractChatGPT(cache, report, signal) {
+  async function extractChatGPT(cache, report, signal, includeApps) {
     const messages = [];
     const blocks = getMessageBlocks();
     for (const [i, item] of blocks.entries()) {
@@ -781,7 +797,8 @@
         '[class*="text"]',
       ]);
       const interactive = extractionRoot.querySelector(ChatGPTInteractive.selector);
-      if (content || interactive || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
+      const apps = includeApps && role === 'assistant' ? ChatGPTAppCapture.within(extractionRoot) : [];
+      if (apps.length || content || interactive || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
         // ChatGPT keeps uploaded-file cards, generated images and the text in
         // sibling nodes under the same author block. Serializing only the first
         // markdown/text child permanently drops those siblings.
@@ -789,9 +806,10 @@
         const rawHtml = await serializeWithImages(extractionRoot, signal, () => report(i + 1, blocks.length));
         signal.throwIfAborted();
         const html = sanitizeExtractedHtml(rawHtml);
-        if (hasMeaningfulHtmlContent(html)) {
+        if (apps.length || hasMeaningfulHtmlContent(html)) {
           const message = {
             id,
+            ...(apps.length ? { apps } : {}),
             _historyKey: historyKey,
             _visibleText: visibleText,
             _turnIndex: turnNumber ? Number(turnNumber[1]) : null,
@@ -814,20 +832,52 @@
 
   function getChatPathMatchers() { return ['/c/', '/share/']; }
 
-  async function extractChat(siteId) {
+  function attachCanvas(messages, canvas) {
+    const sources = new Set(messages.flatMap(m => m.apps || []).map(app => app.source?.trim()).filter(Boolean));
+    function add(app, index) {
+      if (app.source && sources.has(app.source.trim())) return;
+      const prompt = messages[index];
+      if (!prompt) return;
+      let answer = messages[index + 1];
+      if (answer?.role !== 'assistant') {
+        answer = { role: 'assistant', html: '', timestamp: prompt.timestamp };
+        messages.splice(index + 1, 0, answer);
+      }
+      const apps = answer.apps ||= [];
+      if (app.unavailable && apps.length) return;
+      if (app.source) {
+        sources.add(app.source.trim());
+        answer.apps = apps.filter(existing => !existing.unavailable);
+      }
+      answer.apps.push(app);
+    }
+    for (const { app, promptId } of canvas.history || []) {
+      if (promptId) add(app, messages.findIndex(m => m.role === 'user' && m.id === promptId));
+    }
+    const last = messages.findLastIndex(m => m.role === 'user');
+    for (const app of canvas.open) add(app, last);
+  }
+
+  async function extractChat(siteId, includeApps) {
     if (siteId && siteId !== 'chatgpt') throw new Error('Yalnızca ChatGPT destekleniyor.');
     if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
     if (!globalThis.ChatGPTHistory) throw new Error('Uzantıyı ve ChatGPT sekmesini yenileyin. Sohbet yükleyicisi bulunamadı.');
     const cache = new Map();
+    const canvas = includeApps ? { open: ChatGPTAppCapture.openCanvas() } : null;
+    const theme = document.documentElement.classList.contains('dark') ||
+      getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
+    if (canvas?.open.length && /^\/canvas(?:\/|$)/.test(location.pathname) && !getMessageBlocks().length) {
+      return { title: document.title || 'Canvas', theme, messages: [{ role: 'assistant', html: '', apps: canvas.open }] };
+    }
     const conversationId = location.pathname.match(/\/c\/([a-z0-9-]+)\/?$/i)?.[1];
     const controller = new AbortController();
     let apiRequest;
-    const getApiMessages = () => apiRequest ??= extractChatGptApiMedia(conversationId, controller.signal);
+    const getApiMessages = () => apiRequest ??= extractChatGptApiMedia(conversationId, controller.signal, canvas);
     collectingHistory = true;
     try {
       const { title, messages } = await ChatGPTHistory.collect(async (report) => {
         const restore = await expandUserMessages();
-        try { return await extractChatGPT(cache, report, controller.signal); }
+        try { return await extractChatGPT(cache, report, controller.signal, includeApps); }
         finally { restore(); }
       }, conversationId && (async () => {
         // Only an empty page can use this path. Never cover up gaps in a DOM export.
@@ -836,7 +886,8 @@
         const recovered = mergeChatGptApiMedia([], apiMessages);
         return recovered.length === apiMessages.length ? recovered : [];
       }), async (collected) => mergeChatGptApiMedia(collected, await getApiMessages()));
-      return { title, messages: messages.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
+      if (canvas) attachCanvas(messages, canvas);
+      return { title, theme, messages: messages.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
     } finally { controller.abort(); sessionToken = ''; collectingHistory = false; cache.clear(); }
   }
 
@@ -896,10 +947,17 @@
   }
 
   let pendingExtraction = null;
+  let capturingApps = false;
   Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'EXTRACT_CHAT') {
       const sourceUrl = location.href;
-      if (!pendingExtraction) pendingExtraction = extractChat(msg.siteId).finally(() => { pendingExtraction = null; });
+      const includeApps = msg.includeApps === true;
+      if (pendingExtraction && capturingApps !== includeApps) {
+        sendResponse({ error: 'Diğer aktarımın tamamlanmasını bekleyin.', code: 'HISTORY_INCOMPLETE' });
+        return;
+      }
+      capturingApps = includeApps;
+      if (!pendingExtraction) pendingExtraction = extractChat(msg.siteId, includeApps).finally(() => { pendingExtraction = null; });
       pendingExtraction
         .then((data) => {
           if (location.href !== sourceUrl) { sendResponse({ error: 'Sohbet değişti. Tekrar dışa aktarın.' }); return; }

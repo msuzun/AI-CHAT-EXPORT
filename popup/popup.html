@@ -88,14 +88,16 @@
 
       <!-- Export panel -->
       <div id="exportPanel" class="panel visible">
-        <label id="exportFormatLabel" class="format-label">Kaydetme bicimi:</label>
+        <label id="exportFormatLabel" for="formatSelect" class="format-label">Kaydetme biçimi:</label>
         <select id="formatSelect" class="format-select">
           <option value="pdf">PDF</option>
           <option value="markdown">Markdown (.md)</option>
           <option value="word">Word (.doc)</option>
           <option value="html">HTML (.html)</option>
+          <option id="interactiveFormat" value="interactive">Etkileşimli HTML (.html)</option>
           <option value="txt">Plain Text (.txt)</option>
         </select>
+        <p id="interactiveHint" class="hint" hidden></p>
 
         <button id="exportBtn" class="btn btn-primary">Aktar</button>
       </div>
@@ -127,6 +129,8 @@
   <script src="../shared/settings.js"></script>
   <script src="pdf-template.js"></script>
   <script src="exporters.js"></script>
+  <script src="../lib/canvas.min.js"></script>
+  <script src="interactive-html.js"></script>
   <script src="../lib/html2pdf.bundle.min.js"></script>
   <script src="pdf-engine.js"></script>
   <script src="popup.js"></script>

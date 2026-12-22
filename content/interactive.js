@@ -1,4 +1,4 @@
-/** Materialize answer widgets as static, printable content before UI cleanup. */
+/** Preserve printable content and the initial state of each offline widget. */
 (function () {
   if (globalThis.ChatGPTInteractive) return;
   const carousel = [
@@ -28,9 +28,12 @@
     }
   }
 
-  function section(body, heading, index, total) {
+  function section(body, heading, { kind, group, active, index, total }) {
     const card = document.createElement('section');
     card.dataset.exportInteractive = 'true';
+    card.dataset.exportKind = kind;
+    card.dataset.exportGroup = group;
+    if (active) card.dataset.exportActive = 'true';
     if (index) {
       card.dataset.exportSlide = index;
       card.dataset.exportTotal = total;
@@ -113,18 +116,30 @@
     return controls;
   }
 
+  function selectedSlide(slides) {
+    const selected = slides.find((el) => el.matches('[aria-current=true],[aria-current=page],[aria-selected=true],[data-state=active],.swiper-slide-active,.slick-current'));
+    if (selected) return selected;
+    const visible = slides.filter((el) => !el.matches('[hidden],[aria-hidden=true],[inert]'));
+    // Native scroll-snap carousels may only expose the position of their track.
+    const track = visible[0]?.parentElement;
+    if (visible.length < 2 || !track.scrollLeft) return visible[0];
+    const bounds = track.getBoundingClientRect();
+    const start = getComputedStyle(track).direction === 'rtl' ? 'right' : 'left';
+    const distance = (el) => Math.abs(el.getBoundingClientRect()[start] - bounds[start]);
+    return visible.reduce((best, el) => distance(el) < distance(best) ? el : best);
+  }
+
   function current(root) {
-    const slides = slidesOf(root);
-    const panel = slides.find((el) => el.matches('[aria-current=true],.swiper-slide-active,.slick-current')) ||
-      slides.find((el) => !el.matches('[hidden],[aria-hidden=true]'));
+    const panel = selectedSlide(slidesOf(root));
     const status = Array.from(root.querySelectorAll('[aria-live],[data-testid*="pagination"],.swiper-pagination,.pagination,span,div'))
       .find((el) => !el.closest(slide) && /^(\d+)\s*(?:\/|of)\s*(\d+)$/i.test(el.textContent.trim()));
     const count = status?.textContent.trim().match(/^(\d+)\s*(?:\/|of)\s*(\d+)$/i);
     const controls = navigation(root);
     const dot = Array.from(controls.pages).find(([, el]) => el.matches('[aria-current=true],[aria-selected=true]'));
     const total = position(panel).total || position(root).total || Number(count?.[2]) || controls.pages.size;
-    const index = Number(count?.[1]) || dot?.[0] || position(panel).index || position(root).index;
-    return { panel, index, total, controls, status };
+    const pager = Number(count?.[1]) || dot?.[0];
+    const index = pager || position(panel).index || position(root).index;
+    return { panel, index, total, controls, status, pager };
   }
 
   // Some sliders expose no numbers, only two controls disabled at the ends.
@@ -163,7 +178,7 @@
     return items;
   }
 
-  async function flattenCarousel(root, copies, capture, url) {
+  async function flattenCarousel(root, copies, capture, url, group) {
     const initial = current(root);
     const originals = slidesOf(root).filter((el) => el !== initial.status);
     let total = initial.total || originals.length;
@@ -172,16 +187,20 @@
     const pages = new Map();
     const allMounted = originals.length === total;
     const oneBased = allMounted && originals.every((el) => Number(el.dataset.slideIndex) >= 1);
+    let active = initial.index || 1;
     if (originals.length === 1 && (!initial.total || !initial.index) &&
         initial.controls.prev && initial.controls.next) {
-      const found = await walkSlider(root, copies.get(originals[0]), capture, url);
+      const original = copies.get(originals[0]);
+      const found = await walkSlider(root, original, capture, url);
       if (initial.total && found.length !== total) incomplete();
       total = found.length;
+      active = found.indexOf(original) + 1;
       found.forEach((node, i) => pages.set(i + 1, node));
     } else {
       for (const [i, node] of originals.entries()) {
         const index = oneBased ? Number(node.dataset.slideIndex) :
           position(node).index || (allMounted ? i + 1 : node === initial.panel && initial.index);
+        if (node === initial.panel && (!initial.index || (oneBased && !initial.pager))) active = index;
         if (index && hasContent(copies.get(node))) pages.set(index, copies.get(node));
       }
     }
@@ -223,7 +242,7 @@
     for (let i = 1; i <= total; i++) {
       const body = pages.get(i);
       if (!hasContent(body)) incomplete();
-      anchor.before(section(body, i + ' / ' + total, i, total));
+      anchor.before(section(body, i + ' / ' + total, { kind: 'carousel', group, active: i === active, index: i, total }));
     }
     anchor.remove();
     copies.get(root).querySelectorAll('.slick-cloned,.swiper-slide-duplicate,.splide__slide--clone,[data-clone=true]').forEach((el) => el.remove());
@@ -231,7 +250,7 @@
     for (const control of [initial.status, prev, next, ...dots.values()]) copies.get(control)?.remove();
   }
 
-  async function flattenTabs(list, root, copies, capture, url) {
+  async function flattenTabs(list, root, copies, capture, url, group) {
     const tabs = Array.from(list.querySelectorAll('[role=tab]')).filter((tab) => tab.closest('[role=tablist]') === list);
     if (!tabs.length || list.closest('nav, [role=toolbar]')) return;
     const scope = list.parentElement;
@@ -247,6 +266,8 @@
     };
     const mounted = tabs.map((_, i) => findPanel(i));
     if (!mounted.some(Boolean)) return;
+    const active = initial >= 0 ? initial : Math.max(0, mounted.findIndex((panel) =>
+      panel && !panel.matches('[hidden],[aria-hidden=true],[inert]')));
     const bodies = mounted.map((panel) => panel && mounted.filter((other) => other === panel).length === 1 && hasContent(copies.get(panel)) ? copies.get(panel) : null);
     if (initial >= 0 && hasContent(copies.get(mounted[initial]))) bodies[initial] = copies.get(mounted[initial]);
     const choose = (i) => activate(tabs[i], () => selected() === i && findPanel(i), url,
@@ -261,10 +282,11 @@
       if (initial >= 0 && selected() !== initial && list.isConnected && location.href === url) await choose(initial);
     }
     for (const panel of mounted) copies.get(panel)?.remove();
-    copies.get(list).replaceWith(...bodies.map((body, i) => section(body, label(tabs[i]), null, null)));
+    copies.get(list).replaceWith(...bodies.map((body, i) =>
+      section(body, label(tabs[i]), { kind: 'tabs', group, active: i === active })));
   }
 
-  async function flattenDisclosure(button, root, copies, capture, url) {
+  async function flattenDisclosure(button, root, copies, capture, url, group) {
     const id = button.getAttribute('aria-controls');
     if (!id || button.matches('[role=tab]') || button.closest(ChatGPTTasks.selector)) return;
     const find = () => root.querySelector('#' + CSS.escape(id));
@@ -272,6 +294,7 @@
     if (panel && (panel.matches('[role=menu],[role=dialog],[role=listbox]') || panel.contains(button))) return;
     let body = copies.get(panel);
     const heading = label(button);
+    const active = button.getAttribute('aria-expanded') === 'true';
     if (!hasContent(body)) {
       // Only open explicitly identified accordions. Most aria-expanded buttons
       // on a chat page are menus, citations or unrelated application controls.
@@ -285,12 +308,12 @@
       }
     }
     copies.get(panel)?.remove();
-    copies.get(button).replaceWith(section(body, heading, null, null));
+    copies.get(button).replaceWith(section(body, heading, { kind: 'details', group, active }));
   }
 
-  async function flatten(root, copies, capture) {
+  async function flatten(root, copies, capture, nextGroup) {
     const url = location.href;
-    ChatGPTTasks.flatten(root, copies);
+    ChatGPTTasks.flatten(root, copies, nextGroup);
     for (const el of Array.from(root.querySelectorAll('details')).reverse()) {
       const copy = copies.get(el);
       const summary = copy.querySelector(':scope > summary');
@@ -300,23 +323,23 @@
       summary.remove();
       const body = document.createElement('div');
       body.append(...copy.childNodes);
-      const panel = section(body, heading, null, null);
+      const panel = section(body, heading, { kind: 'details', group: nextGroup(), active: el.open });
       copy.replaceWith(panel);
       copies.set(el, panel);
     }
-    for (const button of root.querySelectorAll(disclosure)) await flattenDisclosure(button, root, copies, capture, url);
+    for (const button of root.querySelectorAll(disclosure)) await flattenDisclosure(button, root, copies, capture, url, nextGroup());
     // Process nested controls before the containing panels are detached.
     const widgets = new Set(root.querySelectorAll(carousel + ',[role=tablist]'));
     for (const item of root.querySelectorAll(slide)) {
       if (!item.closest(carousel) && !item.parentElement.closest(slide)) widgets.add(item.parentElement);
     }
     for (const widget of Array.from(widgets).reverse()) {
-      if (widget.matches('[role=tablist]')) await flattenTabs(widget, root, copies, capture, url);
+      if (widget.matches('[role=tablist]')) await flattenTabs(widget, root, copies, capture, url, nextGroup());
       else {
         // A scroll-snap track inside a carousel belongs to the same widget.
         const outer = widget.parentElement?.closest(carousel);
         if (outer && widgets.has(outer) && !outer.contains(widget.parentElement.closest(slide))) continue;
-        await flattenCarousel(widget, copies, capture, url);
+        await flattenCarousel(widget, copies, capture, url, nextGroup());
       }
     }
   }

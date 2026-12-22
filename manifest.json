@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Chat Export for ChatGPT",
-  "version": "1.4.1",
-  "description": "Independent export tool for ChatGPT conversations: PDF, Markdown, Word, HTML and text. Not affiliated with OpenAI.",
+  "version": "1.5.0",
+  "description": "Export ChatGPT chats to interactive offline HTML, PDF, Markdown, Word or text. Independent tool, not affiliated with OpenAI.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -49,6 +49,8 @@
         "content/history-loader.js",
         "content/tasks.js",
         "content/interactive.js",
+        "content/app-capture.js",
+        "content/canvas-history.js",
         "content/content.js"
       ],
       "run_at": "document_idle"
