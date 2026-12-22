@@ -35,7 +35,7 @@ async function runFixture(t, markup, exercise) {
     </script>
     ${scripts}
     <script>
-      const extract = () => new Promise(resolve => window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt' }, {}, resolve));
+      const extract = (includeApps = false) => new Promise(resolve => window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt', includeApps }, {}, resolve));
       const render = response => {
         if (response.error) throw new Error(response.error);
         const pdf = document.createElement('div');
@@ -590,4 +590,66 @@ test('CSS-only horizontal overflow preserves card widths without reclassifying g
     assert.match(result.text, /OneTwoThreeFour/);
     assert.match(result.text, /Other text/);
     assert.doesNotMatch(result.text, /Draft|Secret/);
+  });
+
+test('numeric sliders with tick labels remain ranges while slides containing a range remain pages',
+  browserOptions, async t => {
+    const markup = `<main><section data-turn="user">Controls</section>
+      <section data-turn="assistant">
+        <div data-d-component="slider"><div><span dir="ltr">
+          <span role="slider" aria-label="Score" aria-valuemin="0" aria-valuemax="60" aria-valuenow="48"></span>
+        </span><div><span>0</span><span>30</span><span>45</span><span>60</span></div></div></div>
+        <div class="slider"><div><input type="range" min="0" max="30" value="7"></div></div>
+        <div data-d-component="slider">
+          <div data-d-component="slide">First <input type="range" value="35"></div>
+          <div data-d-component="slide" hidden>Second</div>
+        </div>
+      </section></main>`;
+    const result = await runFixture(t, markup, async extract => {
+      const { data, error } = await extract(true);
+      if (error) throw new Error(error);
+      const output = document.createElement('div');
+      output.innerHTML = data.messages[1].html;
+      return {
+        ranges: Array.from(output.querySelectorAll('[data-export-control=range]'), el =>
+          [el.dataset.exportValue, !!el.closest('[data-export-slide]')]),
+        pages: Array.from(output.querySelectorAll('[data-export-slide]'), el => el.dataset.exportTotal),
+      };
+    });
+    assert.deepEqual(result.ranges, [['48', false], ['7', false], ['35', true]]);
+    assert.deepEqual(result.pages, ['2', '2']);
+  });
+
+test('side thumbnails keep measured width, diagram ratios remain fluid and badges stay inline',
+  browserOptions, async t => {
+    const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    const markup = `<main><section data-turn="user">Overview</section>
+      <section data-turn="assistant" style="width:480px">
+        <div data-d-component="row" style="display:flex">
+          <div data-d-component="box" data-d-has-height style="width:100%;max-width:90px;height:90px">
+            <div data-d-component="image" style="display:grid;width:100%;height:90px">
+              <img src="${image}" alt="Logo" style="width:100%;height:90px">
+            </div>
+          </div>
+          <div data-d-component="box" style="flex:1">A readable label</div>
+        </div>
+        <div data-d-component="badge" style="display:flex">Source</div>
+        <img src="${image}" alt="Diagram" style="width:100%;aspect-ratio:2">
+        <div data-d-component="box" data-d-has-height style="width:100%;height:10px"></div>
+      </section></main>`;
+    const result = await runFixture(t, markup, async extract => {
+      const { data, error } = await extract(true);
+      if (error) throw new Error(error);
+      const output = document.createElement('div');
+      output.innerHTML = data.messages[1].html;
+      const hint = selector => JSON.parse(output.querySelector(selector).dataset.exportLayout || '{}');
+      const side = hint('[data-export-ui=row]>:first-child');
+      const diagram = hint('img[alt=Diagram]');
+      return {
+        width: side.width, percent: side.percent, imageGrid: hint('[data-export-ui=image]').columns,
+        badge: hint('[data-export-ui=badge]').direction, ratio: diagram.ratio, height: diagram.height,
+        bar: hint('[data-export-ui=box]:last-child[data-d-has-height]').percent,
+      };
+    });
+    assert.deepEqual(result, { width: 90, ratio: 2, bar: 100 });
   });

@@ -71,6 +71,72 @@
 
   // A fresh allowlist keeps host IDs, signed image URLs, form state, page styles
   // and arbitrary data attributes out of the portable document and its preview.
+  function normalizePresentation(fragment) {
+    // A 100%-wide picture nested inside a horizontal card originally meant
+    // "fill the thumbnail", not "consume the whole row next to the text".
+    for (const row of fragment.querySelectorAll('[data-export-ui=row]')) {
+      const children = Array.from(row.children);
+      const bars = children.filter(el => el.matches('[data-surface]') && el.style.width.endsWith('%') && !el.textContent.trim());
+      if (bars.length > 1 && bars.length === children.length) row.classList.add('segmented');
+      if (children.length < 2 || !children.some(el => el.textContent.trim())) continue;
+      for (const box of children) {
+        if (box.textContent.trim() || box.querySelectorAll('img:not([data-export-icon])').length !== 1) continue;
+        const frame = box.matches('[data-export-ui=image]') ? box : box.querySelector('[data-export-ui=image]');
+        const img = frame?.querySelector('img');
+        if (!img) continue;
+        const height = parseFloat(box.style.height || img.style.height);
+        if (!(height > 0 && height <= 240)) continue;
+        const measured = box.style.width.endsWith('px') && parseFloat(box.style.width);
+        const width = measured || height * (height >= 96 ? 1.33 : 1);
+        box.style.width = Math.min(240, width) + 'px';
+        box.style.height = 'auto';
+        box.style.aspectRatio = width + ' / ' + height;
+        box.classList.add('thumbnail');
+        frame.removeAttribute('data-columns');
+        row.classList.add('media-row');
+      }
+    }
+
+    for (const image of fragment.querySelectorAll('img:not([data-export-icon])')) {
+      if (!image.src.startsWith('data:image/svg+xml;')) continue;
+      if (image.style.width === '100%' || parseFloat(image.style.height) >= 180) {
+        image.classList.add('diagram');
+        image.style.height = 'auto';
+        image.style.removeProperty('aspect-ratio');
+      }
+    }
+
+    // HTML parsing implicitly closes a paragraph before a DIV badge. Convert
+    // citation chips to valid inline content and rejoin only that specific split.
+    for (const badge of fragment.querySelectorAll('[data-export-ui=badge]')) {
+      const slot = badge.querySelector('[data-export-attachment]');
+      if (slot && /^(?:📎\s*)?(?:g[oö]rsel|image)$/iu.test(slot.textContent.trim()) &&
+          parseFloat(slot.style.width || slot.parentElement.style.width) <= 24) {
+        const icon = document.createElement('span');
+        icon.className = 'source-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        slot.replaceWith(icon);
+      }
+      function inline(node) {
+        const span = document.createElement('span');
+        for (const attr of node.attributes) span.setAttribute(attr.name, attr.value);
+        span.append(...node.childNodes);
+        node.replaceWith(span);
+        return span;
+      }
+      for (const child of badge.querySelectorAll('div')) inline(child);
+      const chip = badge.matches('div') ? inline(badge) : badge;
+      const prev = chip.previousElementSibling;
+      const next = chip.nextElementSibling;
+      if (prev?.matches('p') && prev.lastElementChild?.matches('span:empty') && next?.matches('p:empty')) {
+        prev.lastElementChild.remove();
+        prev.append(' ', chip);
+        next.remove();
+      }
+    }
+    for (const li of fragment.querySelectorAll('ol > li[data-export-ui]')) li.style.removeProperty('display');
+  }
+
   function cleanMessage(html, highlight) {
     const fragment = DOMPurify.sanitize(html || '', {
       RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ALLOWED_TAGS: messageTags, ALLOWED_ATTR: messageAttrs,
@@ -109,6 +175,7 @@
         code.replaceChildren(DOMPurify.sanitize(colored, { RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] }));
       }
     }
+    normalizePresentation(fragment);
     return fragment;
   }
 
@@ -236,7 +303,7 @@
 
   // This function is shared by the extension preview and the standalone file.
   // Keep it self-contained: the file has no extension APIs or dependencies.
-  function enableReader(root, launch) {
+  function enableReader(root, launch, bindCards, archiveBlob) {
     const en = root.lang === 'en';
     const tr = (turkish, english) => en ? english : turkish;
     const make = (tag, cls, text) => {
@@ -246,6 +313,7 @@
       return el;
     };
     const icons = {
+      save: 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
       panel: 'M5 3.5h14A2.5 2.5 0 0 1 21.5 6v12a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 18V6A2.5 2.5 0 0 1 5 3.5ZM9 4v16',
       search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
       moon: 'M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z',
@@ -273,6 +341,10 @@
       return el;
     }
 
+    // Save only numeric values over the original sanitized transcript. Never
+    // serialize the running UI, app frames, search input or clipboard content.
+    const source = launch && root.querySelector('[data-export-task],[data-export-control=range],[data-export-action]')
+      ? root.outerHTML : null;
     const header = root.querySelector('header');
     const main = root.querySelector('main');
     const messages = Array.from(main.querySelectorAll('.msg-block'));
@@ -305,7 +377,12 @@
     const fold = text => text.toLocaleLowerCase(root.lang);
     const revealCard = new WeakMap();
     const entries = messages.map((message, index) => {
-      const text = message.textContent.replace(/\s+/g, ' ').trim() || message.querySelector('img')?.alt || tr('Görsel', 'Image');
+      const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+      const pieces = [];
+      while (walker.nextNode()) {
+        if (walker.currentNode.data.trim()) pieces.push(walker.currentNode.data.trim());
+      }
+      const text = pieces.join(' ').replace(/\s+/g, ' ') || message.querySelector('img')?.alt || tr('Görsel', 'Image');
       const link = button('jump', text.slice(0, 180));
       const label = message.getAttribute('aria-label') || tr('Sohbet', 'Conversation');
       link.replaceChildren(make('small', '', (index + 1) + ' · ' + label), make('span', '', text.slice(0, 180)));
@@ -514,6 +591,11 @@
     }
 
     function widget(cards, tabs) {
+      if (!tabs && cards.length === 1 && cards[0].dataset.exportTotal === '1') {
+        cards[0].querySelector(':scope > [data-export-heading]')?.remove();
+        cards[0].replaceWith(...cards[0].childNodes);
+        return;
+      }
       if (!tabs && cards[0].dataset.exportStrip === 'true') return gallery(cards);
       const box = make('section', tabs ? 'tabs' : 'carousel');
       cards[0].before(box);
@@ -734,6 +816,79 @@
       }
     }
 
+    function restoreActions(content) {
+      const label = el => el.textContent.replace(/\s+/g, ' ').trim();
+      for (const el of content.querySelectorAll('[data-export-ui=button]')) {
+        if (el.closest('a,button,label') || el.querySelector('input,a,button')) continue;
+        const name = label(el);
+        const card = el.closest('[data-export-ui=card]');
+        const paragraphs = Array.from(el.parentElement.children).filter(node => node.matches('p') &&
+          (node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+        let action;
+        if (/^(?:promptu kopyala|copy prompt)$/iu.test(name) && paragraphs.length) {
+          action = button('prompt', name, 'copy');
+          action.append(name);
+          action.onclick = () => copyLocal(paragraphs.map(p => p.innerText).join('\n\n'));
+        } else if (/^(?:bilgisayarımın sınava uygunluğunu test et|test my computer)$/iu.test(name)) {
+          const link = Array.from(content.querySelectorAll('a[href]')).find(a =>
+            /^PSI System Check$/i.test(label(a)) && a.origin === 'https://syscheck.bridge.psiexams.com');
+          if (link) {
+            action = link.cloneNode(false);
+            action.dataset.action = 'external';
+            action.append(name, ' ↗');
+            action.title = tr('İnternet bağlantısı gerekir', 'Requires a network connection');
+          }
+        } else if (/kampına başla$/iu.test(name)) {
+          const code = name.match(/\b[A-Z]{3,8}\b/)?.[0];
+          const section = code && Array.from(main.querySelectorAll('h1,h2,h3')).find(h =>
+            label(h).includes(code) && /kampı\b|kampı$/iu.test(label(h)) && !h.closest('[data-export-ui=card]'));
+          if (section) {
+            action = button('jump-plan', name);
+            action.onclick = () => {
+              section.tabIndex = -1;
+              section.scrollIntoView({ block: 'start' });
+              section.focus({ preventScroll: true });
+            };
+          }
+        } else if (card && /^[\w-]+ eğitimine başla$/iu.test(name) && card.querySelector('li')) {
+          // Starting a new AI lesson requires a session. Provide the existing
+          // lesson outline as a prompt without sending anything or pretending to chat.
+          const id = name.split(' ')[0];
+          const copyLabel = id + tr(' eğitim isteğini kopyala', ' · Copy lesson prompt');
+          action = button('lesson', copyLabel, 'copy');
+          action.append(copyLabel);
+          action.onclick = () => {
+            const outline = Array.from(card.querySelectorAll('h1,h2,h3,p,li')).filter(node =>
+              !node.parentElement.closest('li')).map(label).filter(Boolean);
+            copyLocal([name, ...outline].join('\n'));
+          };
+        }
+        if (action) {
+          action.className = 'card-action';
+          el.replaceWith(action);
+        }
+      }
+    }
+
+    async function copyLocal(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        notify(tr('Kopyalandı', 'Copied'));
+      } catch {
+        const dialog = make('dialog', 'copy-dialog');
+        const area = make('textarea');
+        const close = button('close', tr('Kapat', 'Close'), 'close');
+        close.onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        area.readOnly = true;
+        area.value = text;
+        dialog.append(close, make('p', '', tr('Kopyalamak için Ctrl+C veya ⌘C kullan.', 'Press Ctrl+C or ⌘C to copy.')), area);
+        root.append(dialog);
+        dialog.showModal();
+        area.select();
+      }
+    }
+
     function codeBlock(pre) {
       const code = pre.querySelector('code') || pre;
       const language = (code.className + ' ' + pre.className).match(/(?:language-|lang-)([\w+#-]+)/i)?.[1];
@@ -807,6 +962,7 @@
         selected = Math.max(0, Math.min(i, album.length - 1));
         photo.src = album[selected].src;
         photo.alt = album[selected].alt;
+        photo.classList.toggle('diagram', album[selected].classList.contains('diagram'));
         caption.textContent = [album.length > 1 ? (selected + 1) + ' / ' + album.length : '', photo.alt].filter(Boolean).join(' · ');
         prev.hidden = selected === 0;
         next.hidden = selected === album.length - 1;
@@ -825,7 +981,9 @@
     }
     messages.forEach((message, index) => {
       restoreWidgets(message, index);
+      bindCards(message, tr);
       const content = message.querySelector('.msg-content');
+      restoreActions(content);
       content.querySelectorAll('pre').forEach(codeBlock);
       for (const image of content.querySelectorAll('img')) {
         if (image.dataset.exportIcon === 'mono' && /^data:image\/svg\+xml;base64,[a-z\d+/=]+$/i.test(image.src)) {
@@ -852,6 +1010,38 @@
       }
       if (!message.matches('.meta')) message.append(copyControl(content, false));
     });
+
+    if (source) {
+      const controls = Array.from(main.querySelectorAll('input[type=checkbox],input[type=radio],input[type=range]'));
+      if (!controls.length) return;
+      const script = document.currentScript;
+      const nonce = script.nonce;
+      const startup = script.textContent;
+      const css = document.getElementById('reader-css').textContent;
+      const states = JSON.parse(document.body.dataset.progress || '[]');
+      if (Array.isArray(states) && states.length === controls.length && states.every(Number.isFinite)) {
+        controls.forEach((control, i) => {
+          if (control.type === 'range') control.valueAsNumber = states[i];
+          else {
+            control.indeterminate = states[i] === -1;
+            control.checked = states[i] === 1;
+          }
+          control.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      const save = button('save-progress', tr('İlerlemeyi yeni bir HTML dosyasına kaydet', 'Save progress to a new HTML file'), 'save');
+      offline.title = tr('İlerlemeyi saklamak için kaydet simgesini kullan.', 'Use the save button to keep your progress.');
+      header.insertBefore(save, search);
+      save.onclick = () => {
+        const values = controls.map(el => el.type === 'range' ? el.valueAsNumber : el.indeterminate ? -1 : Number(el.checked));
+        const file = archiveBlob(source, root.lang, document.title, css, nonce, startup, values);
+        const link = make('a');
+        link.download = document.title.slice(0, 100) + tr(' - ilerleme.html', ' - progress.html');
+        link.href = URL.createObjectURL(file);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      };
+    }
   }
 
   // Only the downloaded file uses this factory. The preview never executes
@@ -1078,6 +1268,59 @@ details[data-export-topic] [data-export-task-row]+[data-export-task-row] {margin
 iframe {display:block;width:100%;flex:1;min-height:0;border:0;background:#fff;color-scheme:light}
 @container(max-width:820px) {aside {position:absolute;inset:0 auto 0 0;width:min(310px,95cqw);box-shadow:0 8px 14px #0002}}
 @container(max-width:540px) {header {padding:0 8px;gap:1px}.offline {font-size:0}.thread {padding:16px}.user .msg-content {max-width:90%}.code-bar {gap:2px}}
+
+.thread,.msg-block,.msg-content {min-width:0}
+.msg-content [data-export-ui=grid]>[data-export-ui=group]>[data-export-ui=card]:only-child {margin:0;flex:1;min-width:0}
+.msg-content [data-export-ui=card] :is(ol,ul) {margin:0}
+[data-export-ui=label] p+p {margin:.12em 0}
+.msg-content [data-export-ui=badge] {display:inline-flex!important;gap:4px;max-width:100%;width:fit-content;line-height:1.3!important;vertical-align:middle;align-self:flex-start;flex-wrap:wrap}
+.source-icon {display:block;width:12px;height:12px;border:1px solid currentColor;border-radius:50%;opacity:.7;position:relative}
+.source-icon:after {content:'';position:absolute;inset:0 2px;border-inline:1px solid currentColor;border-radius:50%}
+.segmented {gap:0!important;overflow:hidden;border-radius:8px}
+.segmented>[data-surface] {background:var(--source-surface);border-radius:0!important}
+.media-row {gap:16px;align-items:flex-start}
+.media-row>.thumbnail {max-width:32%;align-self:flex-start;overflow:hidden}
+.media-row>.thumbnail :is([data-export-ui=image],[data-action=zoom],img) {display:block!important;width:100%!important;height:100%!important}
+.media-row>.thumbnail img {object-fit:contain!important}
+.media-row>:not(.thumbnail) {min-width:0}
+.msg-content [data-export-ui=row]>[data-export-ui=spacer] {min-width:0}
+[data-export-ui=row]>[data-export-icon] {flex-shrink:0}
+.reader[data-original-theme=dark] .diagram {background:#1b1b1b;color-scheme:dark}
+.reader[data-original-theme=light] .diagram {background:white;color-scheme:light}
+.zoom img.diagram {width:min(94vw,1180px);height:auto;max-height:84vh;object-fit:contain}
+.msg-content table {font-size:14px}
+.msg-content th,.msg-content td {vertical-align:top}
+.msg-content :is(th,td) p {margin:0}
+[data-export-ui=table] table {overflow-wrap:normal;word-break:normal}
+[data-export-ui=table] {min-width:0;overscroll-behavior-x:contain}
+[data-export-ui=table] th {white-space:nowrap}
+[data-export-ui=table] tr:hover {background:color-mix(in srgb,var(--fg) 4%,transparent)}
+.msg-content .bound-task,.msg-content label[data-export-task-row]:has(>input[type=checkbox]) {display:flex;gap:10px;align-items:center;line-height:1.45;margin:0;min-height:30px;cursor:pointer}
+.msg-content label[data-export-task-row]>input[type=checkbox] {flex:none;margin:0;width:19px;height:19px}
+.msg-content .bound-task:hover {background:color-mix(in srgb,var(--fg) 5%,transparent);border-radius:6px}
+.msg-content .bound-range {display:block;margin:0}
+.msg-content .bound-range [data-export-control=range] {margin:0}
+.bound-range input {height:24px}
+.range-ticks {position:relative;height:1.4em;margin-inline:7px calc(3em + 16px);color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.range-ticks>span {position:absolute;top:0;white-space:nowrap;width:max-content}
+[data-score-state=fail] {--source-surface:rgba(232,77,64,.12)!important;--source-edge:rgba(232,77,64,.4)!important}
+[data-score-state=pass] {--source-surface:rgba(22,163,74,.12)!important}
+.msg-content .card-action {display:flex;align-items:center;justify-content:center;width:100%;min-height:38px;margin-block:8px;padding:8px 14px;font-size:14px;line-height:1.4;font-weight:500;color:var(--fg);background:var(--soft);border:1px solid var(--line);border-radius:24px;text-decoration:none;text-align:center}
+.msg-content .card-action:hover {background:var(--hover)}
+.copy-dialog {padding:16px;width:min(640px,92vw)}
+.copy-dialog button {float:right}
+.copy-dialog textarea {width:100%;min-height:260px;resize:vertical;padding:12px;font:inherit}
+@container(max-width:580px) {
+  .msg-content [data-export-ui=table] table {width:max-content;min-width:100%}
+  .msg-content :is(th,td) {max-width:235px;overflow-wrap:anywhere}
+  .msg-content [data-export-ui=card] {padding:12px!important}
+  .msg-content [data-export-ui=grid] {column-gap:8px!important}
+  .media-row {gap:11px}
+  .media-row>.thumbnail {max-width:27%}
+  .msg-content [data-export-ui=row] {column-gap:7px}
+  .msg-content [data-export-ui=title] {overflow-wrap:break-word}
+  .msg-content [data-columns="3"]>*>[data-export-ui=title] {font-size:20px!important}
+}
 @media print { .reader,main {display:block;height:auto;overflow:visible;container-type:normal}aside,button:not([data-action=zoom]),.controls,.notice,.offline {display:none!important} }
 `;
 
@@ -1087,23 +1330,28 @@ iframe {display:block;width:100%;flex:1;min-height:0;border:0;background:#fff;co
     style.textContent = styles;
     const root = transcript(data, appName, options);
     shadow.append(style, root);
-    enableReader(root);
+    enableReader(root, null, CardBindings);
   };
+
+  function archiveBlob(markup, lang, title, css, nonce, start, progress = []) {
+    const safeTitle = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const csp = "default-src 'none'; img-src data: blob:; font-src data:; media-src data: blob:; style-src 'unsafe-inline'; " +
+      "script-src 'nonce-" + nonce + "'; frame-src about:; base-uri 'none'; form-action 'none'; object-src 'none'";
+    return new Blob([
+      '<!doctype html><html lang="' + lang + '"><head><meta charset="utf-8">',
+      '<meta http-equiv="Content-Security-Policy" content="' + csp + '">',
+      '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">',
+      '<title>' + safeTitle + '</title><style>html,body{height:100%;margin:0}</style><style id="reader-css">', css,
+      '</style></head><body data-progress="' + JSON.stringify(progress) + '">',
+      markup, '<script nonce="' + nonce + '">', start, '</scr' + 'ipt></body></html>',
+    ], { type: 'text/html;charset=utf-8' });
+  }
 
   globalThis.exportInteractiveHtml = function (data, appName, options) {
     const root = transcript(data, appName, options);
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
-    const title = escapeHtml(root.querySelector('h1').textContent);
-    const csp = "default-src 'none'; img-src data: blob:; font-src data:; media-src data: blob:; style-src 'unsafe-inline'; " +
-      "script-src 'nonce-" + nonce + "'; frame-src about:; base-uri 'none'; form-action 'none'; object-src 'none'";
     const start = '(' + enableReader.toString() + ')(document.querySelector(".reader"),(' +
-      appLauncher.toString() + ')(document.currentScript.nonce));';
-    return new Blob([
-      '<!doctype html><html lang="' + root.lang + '"><head><meta charset="utf-8">',
-      '<meta http-equiv="Content-Security-Policy" content="' + csp + '">',
-      '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">',
-      '<title>' + title + '</title><style>html,body{height:100%;margin:0}</style><style>', styles, '</style></head><body>',
-      root.outerHTML, '<script nonce="' + nonce + '">', start, '</script></body></html>',
-    ], { type: 'text/html;charset=utf-8' });
+      appLauncher.toString() + ')(document.currentScript.nonce),' + CardBindings.toString() + ',' + archiveBlob.toString() + ');';
+    return archiveBlob(root.outerHTML, root.lang, root.querySelector('h1').textContent, styles, nonce, start);
   };
 })();

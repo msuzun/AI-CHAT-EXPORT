@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.7.0
+# Yayın rehberi — 1.7.1
 
 ## Paketler
 
-- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.7.0-chromium.zip` kullanın.
-- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.7.0-firefox.zip` kullanın.
-- `dist/chat-export-for-chatgpt-1.7.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.7.1-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.7.1-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.7.1-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -51,6 +51,10 @@ Resmi yönergeler: [Chrome](https://developer.chrome.com/docs/webstore/publish/)
 Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgeleri](https://developer.apple.com/documentation/safariservices/packaging-and-distributing-safari-web-extensions-with-app-store-connect).
 
 ## İncelemeci notları
+
+### 1.7.1 — Mesaj sırası ve etkileşimli kartlar
+
+Geç yüklenen yanıtların sıralaması, küçük görsellerin genişliği ve sayısal sürgülerin algılanması düzeltildi. Desteklenen kartlarda görev, ilerleme ve puan değerleri birlikte güncellenir. İndirilen HTML’nin üst çubuğundan kutu seçimleri ve sürgü değerleri yeni bir yerel kopyaya kaydedilebilir. Yeni izin gerekmez.
 
 ### 1.7.0 — Kartlar, galeriler ve açılır konu listeleri
 

@@ -118,8 +118,18 @@ async function exerciseArchives() {
   filter.value = 'third page';
   filter.dispatchEvent(new Event('input'));
   find('nav button:not([hidden])').click();
+  // Intercept the download in this isolated fixture. Reopen the exact bytes
+  // in a new browser below to exercise the original CSP and initialization.
+  let progress;
+  full.contentWindow.URL.createObjectURL = blob => {
+    progress = blob.text();
+    return 'blob:fixture';
+  };
+  full.contentWindow.HTMLAnchorElement.prototype.click = () => {};
+  filter.value = 'PRIVATE_SEARCH';
+  find('button[data-action=save-progress]').click();
   return {
-    title: doc.title, counts, reset: reset.textContent, slider, slides, tabs, initial, changed: [details.open, checkbox.checked],
+    progress: await progress, title: doc.title, counts, reset: reset.textContent, slider, slides, tabs, initial, changed: [details.open, checkbox.checked],
     search: visible('[data-export-slide]')[0],
     code: find('pre code').textContent, embedded: illustration.src.startsWith('data:image/'),
     roles: [doc, answers.contentDocument].map(page =>
@@ -135,7 +145,7 @@ test('saved interactive HTML reopens offline with working controls and original 
       assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
-    const scripts = [...require('../manifest.json').content_scripts[0].js, 'popup/exporters.js', 'popup/interactive-html.js']
+    const scripts = [...require('../manifest.json').content_scripts[0].js, 'popup/exporters.js', 'popup/card-bindings.js', 'popup/interactive-html.js']
       .filter(file => file !== 'shared/browser-api.js')
       .map(file => '<script src="' + pathToFileURL(resolve(__dirname, '..', file)) + '"></script>').join('');
     const files = await runPage(dir, 'capture', fixture + scripts, createArchives);
@@ -163,6 +173,20 @@ test('saved interactive HTML reopens offline with working controls and original 
     assert.equal(result.code, 'const s = "</script> &";');
     assert.equal(result.embedded, true);
     assert.equal(result.unsafe, false);
+    assert.doesNotMatch(result.progress, /PRIVATE_SEARCH|window\.fromChat/);
+    writeFileSync(join(dir, 'progress.html'), result.progress);
+    const saved = await runPage(dir, 'reader', '<iframe src="progress.html"></iframe>', function readProgress() {
+      const doc = document.querySelector('iframe').contentDocument;
+      const card = doc.querySelector('[data-export-checklist]');
+      const count = () => card.querySelector('[data-export-count]').textContent;
+      const before = count();
+      card.querySelector('input').click();
+      return {
+        before, after: count(), value: doc.querySelector('input[type=range]').value,
+        title: doc.title, scripts: doc.scripts.length, checkbox: doc.querySelector('input[type=checkbox]').checked,
+      };
+    });
+    assert.deepEqual(saved, { before: '0/7', after: '1/7', value: '4.5', title: result.title, scripts: 1, checkbox: false });
   });
 
 // Capture the real iframe/Canvas markup. Each sample reports its result to the
@@ -244,7 +268,7 @@ test('HTML and React Canvas apps launch on request in isolated offline frames',
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
     const scripts = [...require('../manifest.json').content_scripts[0].js,
-      'lib/canvas.min.js', 'popup/exporters.js', 'popup/interactive-html.js']
+      'lib/canvas.min.js', 'popup/exporters.js', 'popup/card-bindings.js', 'popup/interactive-html.js']
       .filter(file => file !== 'shared/browser-api.js')
       .map(file => '<script src="' + pathToFileURL(resolve(__dirname, '..', file)) + '"></script>').join('');
     const file = await runPage(dir, 'capture', fixture + scripts, captureApps);

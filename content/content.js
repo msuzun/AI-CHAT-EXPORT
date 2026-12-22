@@ -216,7 +216,8 @@
     div.querySelectorAll?.('button,[role="button"]').forEach((el) => {
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
       const hasExportableMedia = !!el.querySelector('img,[data-export-attachment],a[href]');
-      if (!hasExportableMedia && !/\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip)\b/i.test(text)) {
+      const cardAction = el.dataset.exportUi === 'button' && !!text;
+      if (!hasExportableMedia && !cardAction && !/\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip)\b/i.test(text)) {
         el.remove();
         return;
       }
@@ -486,6 +487,7 @@
   function mergeChatGptApiMedia(messages, apiMessages) {
     if (!apiMessages.length) return messages;
     const byId = new Map(messages.filter(m => m.id).map(m => [m.id, m]));
+    const reserved = new Set(apiMessages.map(m => m.id).filter(Boolean));
     const used = new Set();
     const matches = new Map();
     // Build the text index lazily, only when a page omits message IDs. A
@@ -495,6 +497,7 @@
       if (!byText) {
         byText = new Map();
         for (const m of messages) {
+          if (reserved.has(m.id)) continue;
           const text = m._visibleText || DOMPurify.sanitize(m.html, { RETURN_DOM_FRAGMENT: true }).textContent.trim();
           if (!text) continue;
           const key = m.role + ':' + text;

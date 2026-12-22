@@ -36,6 +36,33 @@
     return Math.max(0, Math.min(scroller.scrollHeight - height, top + delta));
   }
 
+  // A late answer can be the last node in the current window while later
+  // prompts are already in memory. Anchor both ends of the window to their
+  // neighbours. Scroll direction only determines placement without overlap.
+  function mergeWindow(order, visible, direction) {
+    const first = order.findIndex(key => visible.has(key));
+    if (first < 0) return direction === 'up' ? [...visible, ...order] : [...order, ...visible];
+    const last = order.findLastIndex(key => visible.has(key));
+    // Retain temporarily unmounted turns between anchors. The new DOM order
+    // also corrects earlier snapshots that mounted the same IDs out of order.
+    const after = new Map();
+    let anchor;
+    for (let i = first; i < last; i++) {
+      const key = order[i];
+      if (visible.has(key)) anchor = key;
+      else {
+        if (!after.has(anchor)) after.set(anchor, []);
+        after.get(anchor).push(key);
+      }
+    }
+    const merged = order.slice(0, first);
+    for (const key of visible) {
+      merged.push(key);
+      if (after.has(key)) merged.push(...after.get(key));
+    }
+    return merged.concat(order.slice(last + 1));
+  }
+
   async function collect(snapshot, recoverEmpty, enrich) {
     const sourceUrl = location.href;
     function checkLocation() {
@@ -49,7 +76,7 @@
       if (location.href === sourceUrl && scroller.isConnected) scroller.scrollTo({ top: Math.max(0, scroller.scrollHeight - scroller.clientHeight - saved.bottom), left: saved.left, behavior: 'instant' });
     }
     const records = new Map();
-    const order = [];
+    let order = [];
     let direction = 'down';
     let phase = 'waiting';
     let pending;
@@ -174,20 +201,17 @@
         }
         lastMove = null;
         let changed = false;
-        // Insert new turns before their next known neighbour; preserve repeated text.
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const message = messages[i];
+        const visible = new Set();
+        for (const message of messages) {
           const key = message._historyKey;
           if (!key) throw failure('Mesaj kimliği belirlenemedi; eksik aktarım engellendi.');
+          if (visible.has(key)) continue;
+          visible.add(key);
           const old = records.get(key);
-          if (!old) {
-            const next = messages[i + 1];
-            const at = next ? order.indexOf(next._historyKey) : direction === 'up' && order.length ? 0 : order.length;
-            order.splice(at, 0, key);
-          }
           if (!old || old.html !== message.html) changed = true;
           records.set(key, message);
         }
+        order = mergeWindow(order, visible, direction);
         const now = Date.now();
         const remaining = direction === 'up' ? scroller.scrollTop : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
         if (records.size > previousCount || (Number.isFinite(closestEdge) && remaining < closestEdge)) lastProgress = now;
@@ -214,13 +238,19 @@
           } else {
             const result = order.map((key) => records.get(key));
             const indexed = result.filter((m) => Number.isInteger(m._turnIndex));
+            // Only a complete identity mapping can override the merged DOM
+            // sequence. Never infer pairs from roles or repeated message text.
+            if (batch.positions?.size && result.every(m => m.id && batch.positions.has(m.id))) {
+              result.sort((a, b) => batch.positions.get(a.id) - batch.positions.get(b.id));
+            } else if (indexed.length === result.length) {
+              result.sort((a, b) => a._turnIndex - b._turnIndex);
+            }
             const indices = [...new Set(indexed.map((m) => m._turnIndex))].sort((a, b) => a - b);
             const gap = indices.some((value, i) => i > 0 && value > indices[i - 1] + 1);
             if (!result.length || result[0].role !== 'user' || indices[0] > 1 || gap) {
               // A top boundary with missing earlier turns is not completion.
               if (now - lastProgress >= stallTimeout) throw failure('Sohbetin önceki mesajları yüklenemedi. Eksik dosya oluşturulmadı; bağlantıyı kontrol edip tekrar deneyin.');
             } else {
-              if (indexed.length === result.length) result.sort((a, b) => a._turnIndex - b._turnIndex);
               // Keep the heartbeat alive while optional session data is being
               // fetched. Only a verified, complete DOM history can be used alone.
               phase = 'finishing';

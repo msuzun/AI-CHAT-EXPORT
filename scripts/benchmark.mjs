@@ -150,7 +150,7 @@ async function measure(mode, count) {
 }
 
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json')));
-const files = [...manifest.content_scripts[0].js, 'popup/exporters.js', 'popup/interactive-html.js']
+const files = [...manifest.content_scripts[0].js, 'popup/exporters.js', 'popup/card-bindings.js', 'popup/interactive-html.js']
   .filter(file => file !== 'shared/browser-api.js');
 const scripts = await Promise.all(files.map(file => readFile(join(root, file))));
 const html = `<!doctype html><html><head><meta charset="utf-8"><title>Offline benchmark</title></head><body>

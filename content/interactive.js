@@ -302,6 +302,13 @@
 
   async function flattenCarousel(root, copies, capture, url, group) {
     const initial = current(root);
+    // A DIL "slider" may represent a numeric value. Its rail, thumb and
+    // tick labels are not slides. A real deck can also contain a range input
+    // inside one of its cards, so only exclude the control's own wrapper.
+    if (!initial.controls.prev && !initial.controls.next && !initial.controls.pages.size &&
+        !root.querySelector(slide) && !(position(root).total > 1) &&
+        Array.from(root.querySelectorAll('input[type=range],[role=slider][aria-valuenow]'))
+          .some(input => withinTrack(input, root))) return;
     const originals = initial.slides.filter((el) => el !== initial.status);
     let total = initial.total || originals.length;
     if (!total) return;

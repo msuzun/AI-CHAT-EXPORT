@@ -26,12 +26,15 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 3. Önizlemede mesajları ve kontrolleri inceleyin. **Dışa aktar** ile `sohbet.html` dosyasını kaydedin. Tarayıcıda çift tıklayarak açılabilen bu dosya için uzantı veya ChatGPT oturumu gerekmez.
 4. Slaytları oklarla, sürükleyerek, dokunarak veya doğrudan sayfa seçerek değiştirin. Sekmeler, sayısal sürgüler, kod kopyalama ve görsel büyütme de dosya içinde çalışır.
 5. Görevi kutusuna veya satırına tıklayarak işaretleyin. Görev kartının sayacı ve ilerleme çubuğu güncellenir. Karttaki sıfırlama düğmesi yalnızca o kartın seçimlerini temizler. Arama simgesi, kapalı bölümler dahil mesajlarda arama yapar. Ay simgesiyle temayı değiştirebilirsiniz.
+6. İndirilen dosyada seçimleri ve sürgü değerlerini saklamak için üst çubuktaki **İlerlemeyi yeni bir HTML dosyasına kaydet** simgesini kullanın. Devam etmek için yeni dosyayı açın. Bu kopya sohbetin tamamını içerir. Arama metni ve çalışan Canvas uygulamasının durumu kaydedilmez.
+
+**Görev ve puan kartlarında** etiketlere tıklayarak seçim yapabilirsiniz. Desteklenen kartlarda doğru ve yanlış sayıları, puan ve hedefe kalan miktar değişir. Geçme eşiği yalnızca karttaki sayılarla doğrulanabildiğinde kullanılır. Bazı düğmeler dosyadaki ilgili bölüme gider veya isteği panoya kopyalar. Dış bağlantılar internet gerektirir.
 
 **Kartlar ve görseller** için uzantı, desteklenen bileşenlerin sütun sayısını, boşluklarını, yazı boyutunu, renklerini ve çubuk uzunluklarını alır. Galerilerde yana kaydırın veya okları kullanın. Büyütülen görseller arasında klavyenin yön tuşlarıyla da gezebilirsiniz.
 
 **Açılır konu listelerinde** uzantı, bölüm sayılarının kart toplamıyla eşleştiği desteklenen panellerin başlıklarını sırayla açar ve önceki durumuna döndürür. Görevleri işaretlemez. İndirilen dosyada bir görevi değiştirdiğinizde hem bölüm sayacı hem de kartın toplamı ve ilerleme çubuğu güncellenir. Bölümü kapatıp açtığınızda işaretler korunur. Dosya yeniden açıldığında dışa aktarma anındaki duruma döner.
 
-**Uygulamalar** için kaydedilmiş dosyada **Kod** ile kaynağı inceleyip yalnızca güvendiğiniz örneklerde **Çalıştır** düğmesini kullanın. Uygulama dosya açılırken veya uzantının önizlemesinde çalışmaz. Her çalıştırma ayrı bir tarayıcı çerçevesinde başlar. **Yeniden başlat** uygulamayı sıfırlar. Sohbet ve görev değişiklikleri yalnızca açık kopyada kalır. Orijinal sohbet, hatırlatıcılar ve dış hizmetler değiştirilmez.
+**Uygulamalar** için kaydedilmiş dosyada **Kod** ile kaynağı inceleyip yalnızca güvendiğiniz örneklerde **Çalıştır** düğmesini kullanın. Uygulama dosya açılırken veya uzantının önizlemesinde çalışmaz. Her çalıştırma ayrı bir tarayıcı çerçevesinde başlar. **Yeniden başlat** uygulamayı sıfırlar. Orijinal sohbet, hatırlatıcılar ve dış hizmetler değiştirilmez.
 
 Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etkin sohbet dalından çözülebilen Canvas düzenlemelerini kullanır. HTML, JavaScript ve React (JSX/TSX) desteklenir. Gerektiğinde React, React DOM ve Tailwind stilleri için yerel kod dosyaya eklenir. Başka npm paketleri, uzaktaki dosyalar, oturum ve sunucu gerektiren işlemler çevrimdışı çalışmayabilir. Erişilemeyen bir çerçevenin veya kısmen yüklü bir editörün tam kaynak kodu çıkarılamaz. Kaydedilmiş HTML, aynı konuşmaya yeni bir yapay zekâ yanıtı ekleyemez.
 

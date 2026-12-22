@@ -48,6 +48,44 @@ function turn(index) {
   return { _historyKey: 'turn-' + index, _turnIndex: index, role, html: role === 'user' ? 'Repeat' : 'Answer' };
 }
 
+function liveWindow(...indices) {
+  return indices.map(i => ({ ...turn(i), id: 'message-' + i, _turnIndex: null }));
+}
+
+test('a late reply belongs immediately after its prompt even in an upward scroll window', async () => {
+  const f = fixture();
+  const result = await f.collect(() => ({
+    messages: f.chat.scrollTop === 0 ? liveWindow(1, 2) : liveWindow(1, 3, 4, 5, 6, 7, 8),
+    anchor: f.anchor,
+  }));
+  assert.deepEqual(Array.from(result.messages), liveWindow(1, 2, 3, 4, 5, 6, 7, 8));
+});
+
+test('a later DOM window corrects known IDs without dropping unmounted intermediate turns', async () => {
+  const f = fixture();
+  const result = await f.collect(() => ({
+    messages: f.chat.scrollTop === 0 ? liveWindow(1, 2, 3, 4, 7) : liveWindow(1, 3, 4, 5, 6, 2, 7, 8),
+    anchor: f.anchor,
+  }));
+  assert.deepEqual(Array.from(result.messages), liveWindow(1, 2, 3, 4, 5, 6, 7, 8));
+});
+
+test('complete API positions restore message order before checking the first role', async () => {
+  const f = fixture();
+  const messages = liveWindow(2, 1, 3, 4);
+  const positions = new Map(liveWindow(1, 2, 3, 4).map((m, i) => [m.id, i]));
+  const result = await f.collect(() => ({ messages, positions, anchor: f.anchor }));
+  assert.deepEqual(Array.from(result.messages), liveWindow(1, 2, 3, 4));
+});
+
+test('partial API positions preserve DOM-only messages and consecutive same-role turns', async () => {
+  const f = fixture();
+  const messages = liveWindow(1, 3, 2, 4);
+  const positions = new Map([['message-1', 0], ['message-2', 1], ['message-4', 2]]);
+  const result = await f.collect(() => ({ messages, positions, anchor: f.anchor }));
+  assert.deepEqual(Array.from(result.messages), messages);
+});
+
 test('mounted turns skip a very tall transcript in two jumps and restore position', async () => {
   const f = fixture();
   f.chat.scrollHeight = 800000;

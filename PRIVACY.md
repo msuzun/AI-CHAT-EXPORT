@@ -1,6 +1,6 @@
 # Chat Export for ChatGPT — Privacy policy
 
-Updated 23 December 2026 for version 1.7.0.
+Updated 23 December 2026 for version 1.7.1.
 
 Chat Export for ChatGPT is an independent browser extension, not affiliated with, sponsored by or endorsed by OpenAI. ChatGPT and OpenAI are trademarks of OpenAI. The service name identifies compatibility; this statement does not grant trademark permission.
 
@@ -12,7 +12,7 @@ The extension may request conversation information, your current session informa
 
 ## Storage and sharing
 
-Interactive HTML exports can include selected slides, task states, code examples and available Canvas application source. The extension reads accessible application markup, the open Canvas editor and supported Canvas revisions from the current conversation for this format. The exported file contains the conversation and may contain source code even when it is collapsed. Review the file before sharing it. The extension preview does not run app code. Opening a saved file starts the local reader. Choosing Run starts the selected app in a sandboxed frame. Only run code you trust. Local changes are temporary and do not update your ChatGPT account.
+Interactive HTML exports can include selected slides, task states, code examples and available Canvas application source. The extension reads accessible application markup, the open Canvas editor and supported Canvas revisions from the current conversation for this format. The exported file contains the conversation and may contain source code even when it is collapsed. Review the file before sharing it. The extension preview does not run app code. Opening a saved file starts the local reader. Choosing Run starts the selected app in a sandboxed frame. Only run code you trust. Changes stay in the open file unless you choose Save progress. This creates a new local HTML copy of the conversation with checkbox, radio and slider values. It does not store search queries or running app state. Neither action updates your ChatGPT account.
 
 - No conversation data is sent to servers operated by the extension developer. There is no analytics, advertising, telemetry or cloud-export integration.
 - Export previews temporarily store conversation data in the extension's local browser storage. Data is cleared after export/cancellation, when the associated preview tab closes, or on the next browser startup. Preview data older than an hour is rejected and removed when accessed or during tab cleanup. If the browser crashes or the extension is disabled, cleanup may wait until it runs again.

@@ -317,7 +317,9 @@
       if (linked) row.classList.remove('sr-only');
       const nearby = row === copy ? copy.parentElement : row;
       const addLabel = label && !linked && !hasOwnText && !nearby?.textContent.includes(label);
-      if (control.matches(native)) {
+      // A custom role=checkbox button can also be labelable. Keep its
+      // replacement inside the label before IDs and "for" are stripped.
+      if (control.matches(native) || (linked && !hasOwnText && !row.contains(copy))) {
         if (linked) {
           copy.remove();
           row.prepend(marker);

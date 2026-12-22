@@ -161,7 +161,7 @@ test('saved ChatGPT cards retain geometry and media and expose every lazily moun
       assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
-    const scripts = [...require('../manifest.json').content_scripts[0].js, 'popup/exporters.js', 'popup/interactive-html.js']
+    const scripts = [...require('../manifest.json').content_scripts[0].js, 'popup/exporters.js', 'popup/card-bindings.js', 'popup/interactive-html.js']
       .filter(file => file !== 'shared/browser-api.js')
       .map(file => '<script src="' + pathToFileURL(resolve(__dirname, '..', file)) + '"></script>').join('');
     const file = await runPage(dir, 'capture', fixture + scripts, capture);
