@@ -1,16 +1,4 @@
-const SITES = {
-  'chat.openai.com': { name: 'ChatGPT', id: 'chatgpt' },
-  'chatgpt.com': { name: 'ChatGPT', id: 'chatgpt' },
-};
-
-const FORMATS = {
-  pdf: { ext: 'pdf', label: 'PDF' },
-  markdown: { ext: 'md', label: 'Markdown' },
-  word: { ext: 'doc', label: 'Word' },
-  html: { ext: 'html', label: 'HTML' },
-  interactive: { ext: 'html', label: 'Interactive HTML' },
-  txt: { ext: 'txt', label: 'Plain Text' },
-};
+import { PlatformManager } from '../platforms/platformManager.js';
 
 const DEFAULT_SETTINGS = ExportSettings.defaults;
 
@@ -18,20 +6,20 @@ const I18N = {
   tr: {
     unsupportedHint: 'Lütfen bir ChatGPT sohbeti açın.',
     scopeLabel: 'Kapsam:',
-    exportTab: 'Export',
+    exportTab: 'Dışa Aktar',
     clipboardTab: 'Panoya Kopyala',
     exportFormatLabel: 'Kaydetme biçimi:',
     interactiveFormat: 'Etkileşimli HTML (.html)',
     interactiveHint: 'Slaytlar, görevler ve desteklenen Canvas uygulamaları tek dosyaya kaydedilir. Kaynak kodu için Canvas editörünü açık tutun.',
-    clipboardFormatLabel: 'Panoya kopyalama bicimi:',
+    clipboardFormatLabel: 'Panoya kopyalama biçimi:',
     messageFilterLabel: 'Mesaj filtresi:',
     labelLanguageLabel: 'Etiket dili:',
-    dateStampLabel: 'Tarih damgasi:',
-    dateRangeLabel: 'Zaman araligi:',
+    dateStampLabel: 'Tarih damgası:',
+    dateRangeLabel: 'Zaman aralığı:',
     syntaxHighlightLabel: 'Kod renklendirme (PDF/HTML)',
     exportBtn: 'Aktar',
     copyBtn: 'Panoya Kopyala',
-    confirmText: (site) => `${site} icin export kapsamini secin.`,
+    confirmText: (site) => `${site} için aktarım kapsamını seçin.`,
     settingsBtn: 'Ayarlar',
     exporting: 'Dışa aktarma sürüyor…',
     progress: {
@@ -45,6 +33,7 @@ const I18N = {
     previewHint: 'Aktarım tamamlandığında önizleme penceresi açılacak.',
     previewOpened: 'Önizleme penceresi açıldı.',
     exportFailed: 'Dışa aktarma başarısız oldu. Sayfayı yenileyip tekrar deneyin.',
+    copied: 'Panoya kopyalandı.',
     clipboardHint: 'Kopyalama bitene kadar bu pencereyi açık tutun.',
   },
   en: {
@@ -77,6 +66,7 @@ const I18N = {
     previewHint: 'The preview will open when the export is ready.',
     previewOpened: 'The preview window opened.',
     exportFailed: 'Export failed. Refresh the page and try again.',
+    copied: 'Copied to clipboard.',
     clipboardHint: 'Keep this window open until copying finishes.',
   },
 };
@@ -197,414 +187,6 @@ function setupTabs() {
   activate('export');
 }
 
-function safeFilename(name) {
-  let out = String(name || '').trim();
-  if (!out) return 'chat_export';
-  const trMap = { ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U' };
-  out = out.replace(/[çÇğĞıİöÖşŞüÜ]/g, (c) => trMap[c] || c);
-  out = out
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[\x00-\x1f\x80-\x9f]/g, '')
-    .replace(/[<>:"/\\|?*]/g, '_')
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^[_. ]+|[_. ]+$/g, '');
-
-  if (!out || out.length < 2) out = 'chat_export';
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(out)) out = `export_${out}`;
-  return out.slice(0, 80);
-}
-
-function formatDateStampForFilename(iso) {
-  const d = new Date(iso || Date.now());
-  if (Number.isNaN(d.getTime())) return '';
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mi = String(d.getMinutes()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}_${hh}-${mi}`;
-}
-
-function buildExportBaseName(title, exportOptions) {
-  const base = safeFilename(title);
-  const mode = exportOptions?.dateStampMode || 'none';
-  if (mode !== 'filename' && mode !== 'both') return base;
-  const stamp = formatDateStampForFilename(exportOptions?.exportedAt);
-  return stamp ? `${base}_${stamp}` : base;
-}
-
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = String(text || '');
-  return div.innerHTML;
-}
-
-function uniqueUrls(urls) {
-  const out = [];
-  const seen = new Set();
-  for (const raw of urls || []) {
-    try {
-      const normalized = new URL(raw).href;
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        out.push(normalized);
-      }
-    } catch (_) {}
-  }
-  return out;
-}
-
-function normalizeChatUrlForCompare(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = '';
-    u.search = '';
-    return u.href;
-  } catch (_) {
-    return String(rawUrl || '').trim();
-  }
-}
-
-function isLikelyChatUrl(siteId, rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    const p = u.pathname || '/';
-    return siteId === 'chatgpt' && !!SITES[u.hostname] && /\/(c|share)\/[^/]+/.test(p);
-  } catch (_) {
-    return false;
-  }
-}
-
-async function generatePdf(data, appName, exportOptions) {
-  return generateVerifiedPdf(data, appName, exportOptions);
-}
-
-async function downloadFile(blob, filename) {
-  // Yöntem 1: Blob URL + <a download>
-  try {
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename || 'chat_export';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-    return;
-  } catch (_) {}
-
-  // Yöntem 2: Background script üzerinden (fallback)
-  const dataUrl = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-
-  if (filename) {
-    const r1 = await Ext.runtime.sendMessage({ action: 'DOWNLOAD_FILE', dataUrl, filename });
-    if (r1?.ok) return;
-  }
-
-  const ext = (filename || '').split('.').pop() || 'txt';
-  const fallback = `chat_export_${Date.now()}.${ext}`;
-  const r2 = await Ext.runtime.sendMessage({ action: 'DOWNLOAD_FILE', dataUrl, filename: fallback });
-  if (r2?.ok) return;
-
-  const r3 = await Ext.runtime.sendMessage({ action: 'DOWNLOAD_FILE', dataUrl });
-  if (!r3?.ok) throw new Error(r3?.error || 'Indirme baslatilamadi');
-}
-
-async function exportToFormat(format, data, appName, exportOptions) {
-  const baseName = buildExportBaseName(data.title, exportOptions);
-  switch (format) {
-    case 'pdf': {
-      if (typeof html2pdf === 'undefined') throw new Error('PDF kutuphanesi yuklenemedi.');
-      const blob = await generatePdf(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.pdf`);
-    }
-    case 'markdown': {
-      const blob = exportMarkdown(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.md`);
-    }
-    case 'word': {
-      const blob = exportWord(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.doc`);
-    }
-    case 'html': {
-      const blob = exportHtml(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.html`);
-    }
-    case 'interactive': {
-      const blob = exportInteractiveHtml(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.interactive.html`);
-    }
-    case 'txt': {
-      const blob = exportPlainText(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.txt`);
-    }
-    default:
-      throw new Error('Desteklenmeyen format.');
-  }
-}
-
-async function ensureContentScript(tabId) {
-  try {
-    await Ext.scripting.executeScript({
-      target: { tabId },
-      files: Ext.runtime.getManifest().content_scripts[0].js,
-    });
-  } catch (_) {}
-}
-
-
-function hasRenderableMessageContent(msg) {
-  if (!msg || msg.role === 'meta') return false;
-  const html = String(msg.html || '');
-  if (!html.trim()) return false;
-
-  const div = document.createElement('div');
-  div.replaceChildren(DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-  const plain = (div.textContent || '').replace(/\s+/g, ' ').trim();
-  const roleOnly = /^(kullanici|asistan|assistant|user|you|chatgpt)$/i.test(plain);
-  if (plain && !roleOnly) return true;
-  if (div.querySelector('img, picture, video, canvas, math, table, pre, code, ul, ol, li, blockquote')) return true;
-  return false;
-}
-
-function hasRenderableChatData(data) {
-  const messages = Array.isArray(data?.messages) ? data.messages : [];
-  return messages.some((m) => hasRenderableMessageContent(m));
-}
-
-function hasUserPrompt(data) {
-  const messages = Array.isArray(data?.messages) ? data.messages : [];
-  return messages.some((m) => m?.role === 'user' && hasRenderableMessageContent(m));
-}
-
-async function extractCurrentChat(tabId, siteId, expectedUrl = '') {
-  let lastError = 'Bu sayfada chat icerigi bulunamadi.';
-  const expected = expectedUrl ? normalizeChatUrlForCompare(expectedUrl) : '';
-  for (let i = 0; i < 16; i++) {
-    try {
-
-      await ensureContentScript(tabId);
-
-      const response = await Ext.tabs.sendMessage(tabId, {
-        action: 'EXTRACT_CHAT',
-        siteId,
-      });
-      if (response?.code === 'HISTORY_INCOMPLETE') throw Object.assign(new Error(response.error), { code: response.code });
-      const currentFromExtractor = normalizeChatUrlForCompare(response?.data?.currentUrl || '');
-      const urlMatched = !expected || (currentFromExtractor && currentFromExtractor === expected);
-      const contentReady = !response?.error && response?.data?.messages?.length && hasRenderableChatData(response.data);
-      const userPromptReady = hasUserPrompt(response?.data);
-      if (!urlMatched) {
-        lastError = 'Sohbet URL henuz degismedi, tekrar deneniyor.';
-      } else if (!contentReady) {
-        lastError = response?.error || 'Sohbet icerigi henuz yuklenmedi, tekrar deneniyor.';
-      } else if (!userPromptReady) {
-        lastError = 'Kullanici promptu henuz yuklenmedi, tekrar deneniyor.';
-      } else {
-        return response.data;
-      }
-    } catch (err) {
-      if (err?.code === 'HISTORY_INCOMPLETE') throw err;
-      lastError = err?.message || lastError;
-    }
-    await new Promise((r) => setTimeout(r, 800));
-  }
-  throw new Error(lastError);
-}
-
-async function getChatLinks(tabId, siteId) {
-
-  const response = await Ext.tabs.sendMessage(tabId, {
-    action: 'EXTRACT_CHAT_LINKS',
-    siteId,
-  });
-  if (response?.error) throw new Error(response.error);
-  return uniqueUrls(response?.links || []);
-}
-
-async function waitForTabComplete(tabId, timeoutMs = 20000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const t = await Ext.tabs.get(tabId);
-    if (t?.status === 'complete') return t;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('Sayfa yuklenmesi zaman asimina ugradi.');
-}
-
-async function waitForTabUrl(tabId, expectedUrl, timeoutMs = 20000) {
-  const expected = normalizeChatUrlForCompare(expectedUrl);
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const t = await Ext.tabs.get(tabId);
-    const current = normalizeChatUrlForCompare(t?.url || '');
-    if (current && current === expected) return t;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('Hedef sohbet URL yuklenemedi.');
-}
-
-function mergeChatsForExport(chats, appName) {
-  const mergedMessages = [];
-  chats.forEach((chat, idx) => {
-    const title = chat?.title || `Sohbet ${idx + 1}`;
-    const sourceUrl = chat?.sourceUrl || '';
-    const heading = [
-      `<h2 style="margin:0 0 6px 0;">${idx + 1}. ${escapeHtml(title)}</h2>`,
-      sourceUrl ? `<p style="margin:0;color:#64748b;font-size:12px;">${escapeHtml(sourceUrl)}</p>` : '',
-    ].join('');
-
-    mergedMessages.push({ role: 'meta', html: heading });
-    mergedMessages.push(...(chat.messages || []));
-  });
-
-  return {
-    title: `${appName} Tum Sohbetler (${chats.length})`,
-    messages: mergedMessages,
-  };
-}
-
-function parseDateBoundary(value, isEnd) {
-  if (!value) return null;
-  const d = new Date(value + (isEnd ? 'T23:59:59.999' : 'T00:00:00.000'));
-  if (Number.isNaN(d.getTime())) return null;
-  return d;
-}
-
-function parseMessageTimestamp(msg) {
-  if (!msg?.timestamp) return null;
-  const d = new Date(msg.timestamp);
-  if (Number.isNaN(d.getTime())) return null;
-  return d;
-}
-
-function filterDataByDateRange(data, rangeStart, rangeEnd) {
-  if (!rangeStart && !rangeEnd) return { ...data };
-
-  const start = parseDateBoundary(rangeStart, false);
-  const end = parseDateBoundary(rangeEnd, true);
-  if (!start && !end) return { ...data };
-
-  const allMessages = Array.isArray(data?.messages) ? data.messages : [];
-
-  const hasTimestamp = allMessages.some((m) => m.role !== 'meta' && !!parseMessageTimestamp(m));
-  if (!hasTimestamp) {
-    // Mesajlarda tarih bilgisi yoksa filtreyi atla, export'u engelleme
-    console.warn('[Chat Export for ChatGPT] Tarih araligi filtresi atlanacak: mesajlarda tarih bilgisi yok.');
-    return { ...data, _dateRangeSkipped: true };
-  }
-
-  const filtered = allMessages.filter((m) => {
-    if (m.role === 'meta') return true;
-    const ts = parseMessageTimestamp(m);
-    if (!ts) return true; // tarihsiz mesajlari dahil et
-    if (start && ts < start) return false;
-    if (end && ts > end) return false;
-    return true;
-  });
-
-  const nonMeta = filtered.filter((m) => m.role !== 'meta').length;
-  if (!nonMeta) {
-    console.warn('[Chat Export for ChatGPT] Secilen tarih araliginda mesaj bulunamadi, tum mesajlar kullanilacak.');
-    return { ...data, _dateRangeSkipped: true };
-  }
-
-  return { ...data, messages: filtered };
-}
-
-async function collectAllChatsFromLinks(tab, siteInfo, exportingTextEl, progressBaseLabel) {
-  const originalUrl = tab.url;
-
-  await ensureContentScript(tab.id);
-  let links = await getChatLinks(tab.id, siteInfo.id);
-  if (originalUrl) links = uniqueUrls([originalUrl, ...links]);
-  links = links.filter((u) => isLikelyChatUrl(siteInfo.id, u));
-
-  if (!links.length) {
-    throw new Error('Gecerli sohbet linki bulunamadi. Once sohbet gecmis listesini acin.');
-  }
-
-  const chats = [];
-  const failed = [];
-
-  for (let i = 0; i < links.length; i++) {
-    const url = links[i];
-    try {
-      exportingTextEl.textContent = `${progressBaseLabel || 'Dosya'} hazirlaniyor... (${i + 1}/${links.length})`;
-
-      await Ext.tabs.update(tab.id, { url });
-      await waitForTabComplete(tab.id);
-      await waitForTabUrl(tab.id, url);
-      await new Promise((r) => setTimeout(r, 1200));
-
-      const data = await extractCurrentChat(tab.id, siteInfo.id, url);
-      chats.push({ ...data, sourceUrl: url });
-    } catch (err) {
-      failed.push({ url, reason: err?.message || 'Bilinmeyen hata' });
-    }
-  }
-
-  if (originalUrl) {
-    try {
-      await Ext.tabs.update(tab.id, { url: originalUrl });
-    } catch (_) {}
-  }
-
-  return { chats, failed, total: links.length };
-}
-
-async function resolveDataByScope(tab, siteInfo, scope, progressTextEl, progressLabel, progressBaseLabel) {
-  await ensureContentScript(tab.id);
-
-  let data;
-  let previewChats = [];
-  let infoText = 'Islem basariyla tamamlandi.';
-
-  if (scope === 'all') {
-    const result = await collectAllChatsFromLinks(tab, siteInfo, progressTextEl, progressBaseLabel);
-    if (!result.chats.length) {
-      const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
-      throw new Error(`Hicbir sohbet islenemedi.${detail}`);
-    }
-    data = mergeChatsForExport(result.chats, siteInfo.name);
-    previewChats = result.chats;
-    if (result.failed.length > 0) {
-      infoText = `${result.chats.length}/${result.total} sohbet islendi.`;
-    }
-  } else if (scope === 'selected') {
-    const selectedIndices = getSelectedBatchIndices();
-    if (!selectedIndices.length) throw new Error('Hicbir sohbet secilmedi.');
-    const result = await collectSelectedChats(tab, siteInfo, selectedIndices, progressTextEl, progressBaseLabel);
-    if (!result.chats.length) {
-      const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
-      throw new Error(`Hicbir sohbet islenemedi.${detail}`);
-    }
-    data = mergeChatsForExport(result.chats, siteInfo.name);
-    previewChats = result.chats;
-    if (result.failed.length > 0) {
-      infoText = `${result.chats.length}/${result.total} sohbet islendi.`;
-    }
-  } else {
-    if (progressTextEl && progressLabel) {
-      progressTextEl.textContent = progressLabel;
-    }
-    data = await extractCurrentChat(tab.id, siteInfo.id);
-    previewChats = [data];
-  }
-
-  return { data, infoText, previewChats };
-}
-
 async function copyTextToClipboard(text) {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
@@ -624,13 +206,6 @@ async function copyTextToClipboard(text) {
   if (!ok) throw new Error('Panoya kopyalama basarisiz oldu.');
 }
 
-function buildClipboardText(format, data, appName, exportOptions) {
-  const options = exportOptions || getCurrentExportOptions();
-  if (format === 'markdown') return buildMarkdownText(data, appName, options);
-  if (format === 'txt') return buildPlainText(data, appName, options);
-  throw new Error('Panoya kopyalama icin desteklenmeyen format.');
-}
-
 function getCurrentExportOptions() {
   const messageFilterEl = document.getElementById('messageFilterSelect');
   const labelLanguageEl = document.getElementById('labelLanguageSelect');
@@ -646,7 +221,6 @@ function getCurrentExportOptions() {
     dateRangeStart: dateStartEl?.value || '',
     dateRangeEnd: dateEndEl?.value || '',
     syntaxHighlight: syntaxEl ? syntaxEl.checked : currentSettings.defaultSyntaxHighlight !== false,
-    exportedAt: new Date().toISOString(),
   };
 }
 
@@ -656,61 +230,45 @@ function getCurrentExportOptions() {
 
 let batchConversationItems = [];
 
-async function loadBatchList(tabId, siteId) {
-  const batchPanel = document.getElementById('batchPanel');
+async function loadBatchList(tab, siteId) {
   const batchList = document.getElementById('batchList');
   const batchCount = document.getElementById('batchCount');
-  if (!batchPanel || !batchList) return;
-
-  batchList.replaceChildren(DOMPurify.sanitize('<p class="batch-loading">Sohbet listesi yukleniyor...</p>', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
+  const en = currentSettings.language === 'en';
+  batchList.textContent = en ? 'Loading conversations…' : 'Sohbetler yükleniyor…';
 
   try {
-    await ensureContentScript(tabId);
-    const response = await Ext.tabs.sendMessage(tabId, {
-      action: 'GET_CONVERSATION_LIST',
-      siteId,
+    const response = await Ext.runtime.sendMessage({
+      action: 'GET_CHAT_LINKS', tabId: tab.id, siteId, originalUrl: tab.url,
     });
-    batchConversationItems = response?.items || [];
-  } catch (_) {
+    if (!response?.ok) throw new Error(response?.error || I18N[currentSettings.language].exportFailed);
+    batchConversationItems = response.links.map(href => ({ href }));
+  } catch (error) {
     batchConversationItems = [];
-  }
-
-  if (!batchConversationItems.length) {
-    try {
-      const tab = await Ext.tabs.get(tabId);
-      let links = await getChatLinks(tabId, siteId);
-      if (tab?.url) links = uniqueUrls([tab.url, ...links]);
-      links = links.filter((u) => isLikelyChatUrl(siteId, u));
-
-
-
-      batchConversationItems = links.map((href, idx) => {
-        let title = `Sohbet ${idx + 1}`;
-        try {
-          const u = new URL(href);
-          const seg = decodeURIComponent((u.pathname.split('/').pop() || '').trim());
-          if (seg && seg.length > 3) title = seg.replace(/[-_]+/g, ' ').slice(0, 80);
-        } catch (_) {}
-        return { title, href };
-      });
-    } catch (e) {
-      if (typeof console !== 'undefined' && console.warn) console.warn('[Chat Export for ChatGPT BATCH] loadBatchList getChatLinks error', e);
-      batchConversationItems = [];
-    }
-  }
-
-  if (!batchConversationItems.length) {
-    batchList.replaceChildren(DOMPurify.sanitize('<p class="batch-loading">Sohbet bulunamadi.</p>', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-    if (batchCount) batchCount.textContent = '0 secili';
+    batchList.textContent = error.message;
     return;
   }
 
-  batchList.replaceChildren(DOMPurify.sanitize('', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-  batchConversationItems.forEach((item, idx) => {
+  if (!batchConversationItems.length) {
+    batchList.textContent = en ? 'No conversations found.' : 'Sohbet bulunamadı.';
+    batchCount.textContent = '0';
+    return;
+  }
+
+  batchList.replaceChildren();
+  batchConversationItems.forEach(({ href }, index) => {
     const row = document.createElement('label');
     row.className = 'batch-item';
-    row.replaceChildren(DOMPurify.sanitize(`<input type="checkbox" data-batch-idx="${idx}" checked>
-      <span class="batch-item-title">${escapeHtml(item.title || `Sohbet ${idx + 1}`)}</span>`, { RETURN_DOM_FRAGMENT: true }));
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.dataset.batchIdx = index;
+    check.checked = true;
+    const title = document.createElement('span');
+    title.className = 'batch-item-title';
+    const slug = new URL(href).pathname.split('/').filter(Boolean).pop() || '';
+    let label = (en ? 'Conversation ' : 'Sohbet ') + (index + 1);
+    try { if (slug.length > 3) label = decodeURIComponent(slug).replace(/[-_]+/g, ' ').slice(0, 80); } catch (_) {}
+    title.textContent = label;
+    row.append(check, title);
     batchList.appendChild(row);
   });
 
@@ -753,57 +311,6 @@ function setupBatchPanel() {
   }
 }
 
-async function collectSelectedChats(tab, siteInfo, selectedIndices, progressEl, baseLabel) {
-  const chats = [];
-  const failed = [];
-
-  await ensureContentScript(tab.id);
-
-  for (let i = 0; i < selectedIndices.length; i++) {
-    const idx = selectedIndices[i];
-    const item = batchConversationItems[idx];
-    if (!item) continue;
-
-    try {
-      if (progressEl) {
-        progressEl.textContent = `${baseLabel || 'Dosya'} hazirlaniyor... (${i + 1}/${selectedIndices.length})`;
-      }
-
-      if (item.href) {
-        await Ext.tabs.update(tab.id, { url: item.href });
-        await waitForTabComplete(tab.id);
-        await waitForTabUrl(tab.id, item.href);
-        await new Promise((r) => setTimeout(r, 1200));
-        const data = await extractCurrentChat(tab.id, siteInfo.id, item.href);
-        chats.push({ ...data, sourceUrl: item.href });
-      } else {
-        await ensureContentScript(tab.id);
-        const prevFp = chats.length > 0
-          ? (chats[chats.length - 1].messages || []).map((m) => (m.html || '').slice(0, 80)).join('|')
-          : '';
-        const response = await Ext.tabs.sendMessage(tab.id, {
-          action: 'EXTRACT_CHAT_AT_INDEX',
-          siteId: siteInfo.id,
-          index: idx,
-          title: item.title || '',
-          prevFingerprint: prevFp,
-        });
-        if (response?.data?.messages?.length) {
-          chats.push({ ...response.data, sourceUrl: '' });
-        }
-      }
-    } catch (err) {
-      failed.push({ title: item.title, reason: err?.message || 'Hata' });
-    }
-  }
-
-  return { chats, failed, total: selectedIndices.length };
-}
-
-/* ================================================================
-   POPUP INITIALIZATION
-   ================================================================ */
-
 async function init() {
   try {
     await loadSettings();
@@ -843,17 +350,7 @@ async function init() {
       return;
     }
 
-    let host = '';
-    try {
-      host = new URL(tab.url).hostname.toLowerCase();
-    } catch {
-      showState('unsupported');
-      return;
-    }
-
-    let site = SITES[host];
-
-    const siteInfo = site || null;
+    const siteInfo = PlatformManager.getPlatform(tab.url);
     if (!siteInfo) {
       showState('unsupported');
       return;
@@ -887,7 +384,7 @@ async function init() {
     }
     const interactiveHint = document.getElementById('interactiveHint');
     function updateFormatHint() {
-      interactiveHint.hidden = formatSelect.value !== 'interactive';
+      interactiveHint.hidden = formatSelect.value !== 'html';
     }
     formatSelect.addEventListener('change', updateFormatHint);
     updateFormatHint();
@@ -917,108 +414,52 @@ async function init() {
         const isSelected = scopeSelect.value === 'selected';
         if (batchPanel) batchPanel.classList.toggle('visible', isSelected);
         if (isSelected && batchConversationItems.length === 0) {
-          await loadBatchList(tab.id, siteInfo.id);
+          await loadBatchList(tab, siteInfo.id);
         }
       });
     }
 
-
     showState('confirm');
 
-    exportBtn.onclick = async () => {
-      const format = formatSelect.value;
-      const scope = document.getElementById('scopeSelect').value;
-      const target = 'local';
+    async function submit(target) {
+      const clipboard = target === 'clipboard';
+      const scope = scopeSelect.value;
+      const format = clipboard ? clipboardFormatSelect.value : formatSelect.value;
+      const selectedBatchItems = scope === 'selected'
+        ? getSelectedBatchIndices().map(index => batchConversationItems[index]).filter(Boolean) : [];
       const exportOptions = getCurrentExportOptions();
-
-      if (target === 'local') {
-        exportingText.textContent = dict.exporting;
-        showState('exporting');
-        function onProgress(msg, sender) {
-          if (msg?.action !== 'HISTORY_PROGRESS' || sender.tab?.id !== tab.id) return;
-          showProgress(msg);
-        }
-        Ext.runtime.onMessage.addListener(onProgress);
-        try {
-          let selectedBatchItems = [];
-          if (scope === 'selected') {
-            const indices = getSelectedBatchIndices();
-            selectedBatchItems = indices.map((idx) => batchConversationItems[idx]).filter(Boolean);
-          }
-          const response = await Ext.runtime.sendMessage({
-            action: 'RUN_FULL_EXPORT',
-            tabId: tab.id,
-            siteInfo,
-            format,
-            scope,
-            exportOptions,
-            selectedBatchItems,
-            target,
-          });
-          if (response?.ok) {
-            if (states.success) {
-              states.success.querySelector('.message').textContent = dict.previewOpened;
-              showState('success');
-            }
-            setTimeout(() => window.close(), 1500);
-          } else {
-            showError(response?.error || dict.exportFailed);
-          }
-        } catch (err) {
-          showError(err?.message || dict.exportFailed);
-        } finally {
-          Ext.runtime.onMessage.removeListener(onProgress);
-        }
-        return;
-      }
-
-
-    };
-
-    copyBtn.onclick = async () => {
-      const scope = document.getElementById('scopeSelect').value;
-      const clipboardFormat = clipboardFormatSelect.value;
-      document.querySelector('#exporting .hint').textContent = dict.clipboardHint;
-      const formatLabel = clipboardFormat === 'markdown' ? 'Markdown' : 'Plain Text';
-      exportingText.textContent = `${formatLabel} panoya kopyalaniyor...`;
-
+      exportingText.textContent = dict.exporting;
+      document.querySelector('#exporting .hint').textContent = clipboard ? dict.clipboardHint : dict.previewHint;
       showState('exporting');
-      try {
-        const resolved = await resolveDataByScope(
-          tab,
-          siteInfo,
-          scope,
-          exportingText,
-          `${formatLabel} panoya kopyalaniyor...`,
-          formatLabel
-        );
 
-        const exportOptions = getCurrentExportOptions();
-        const filteredPreviewChats = (resolved.previewChats || []).map((chat) =>
-          filterDataByDateRange(chat, exportOptions.dateRangeStart, exportOptions.dateRangeEnd)
-        );
-        const dateRangeSkipped = filteredPreviewChats.some((c) => c._dateRangeSkipped);
-        const filteredData =
-          scope === 'all'
-            ? mergeChatsForExport(filteredPreviewChats, siteInfo.name)
-            : filteredPreviewChats[0];
-
-        const text = buildClipboardText(clipboardFormat, filteredData, siteInfo.name, exportOptions);
-        await copyTextToClipboard(text);
-
-        if (states.success) {
-          let extra = scope === 'all' ? ` ${resolved.infoText}` : '';
-          if (dateRangeSkipped && (exportOptions.dateRangeStart || exportOptions.dateRangeEnd)) {
-            extra += ' (Tarih araligi filtresi atlanildi.)';
-          }
-          states.success.querySelector('.message').textContent = `Panoya kopyalandi.${extra}`;
-          showState('success');
-        }
-        setTimeout(() => window.close(), 1000);
-      } catch (err) {
-        showError(err?.message || 'Panoya kopyalama basarisiz oldu.');
+      function onProgress(msg, sender) {
+        if (msg?.action === 'HISTORY_PROGRESS' && sender.tab?.id === tab.id) showProgress(msg);
       }
-    };
+      Ext.runtime.onMessage.addListener(onProgress);
+      try {
+        const response = await Ext.runtime.sendMessage({
+          action: 'RUN_FULL_EXPORT', tabId: tab.id, siteInfo, format, scope, exportOptions, selectedBatchItems, target,
+        });
+        if (!response?.ok) throw new Error(response?.error || dict.exportFailed);
+        let message = dict.previewOpened;
+        if (clipboard) {
+          const payload = response.payload;
+          const serialize = payload.format === 'markdown' ? buildMarkdownText : buildPlainText;
+          await copyTextToClipboard(serialize(mergeChatsForExport(payload), payload.appName, payload.exportOptions));
+          message = [dict.copied, payload.infoText].filter(Boolean).join(' ');
+        }
+        states.success.querySelector('.message').textContent = message;
+        showState('success');
+        setTimeout(() => window.close(), 1500);
+      } catch (error) {
+        showError(error?.message || dict.exportFailed);
+      } finally {
+        Ext.runtime.onMessage.removeListener(onProgress);
+      }
+    }
+
+    exportBtn.onclick = () => submit('local');
+    copyBtn.onclick = () => submit('clipboard');
   } catch (err) {
     const msg = err?.message ? `Sayfa okunamadi: ${err.message}` : 'Sayfa okunamadi. Lutfen chat sayfasinda oldugunuzdan emin olun.';
     showError(msg);

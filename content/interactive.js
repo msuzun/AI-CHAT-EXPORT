@@ -3,17 +3,31 @@
   if (globalThis.ChatGPTInteractive) return;
   const carousel = [
     '[aria-roledescription="carousel" i]', '[aria-roledescription="slider" i]',
+    '[aria-roledescription="karusel" i]', '[aria-roledescription="döngü" i]',
+    '[data-d-component$="carousel" i]', '[data-d-component="image_group"]', '[data-d-component="slider"]',
+    '[data-carousel-root]', '[data-slider]', '[data-testid="image-gallery"]', '[data-testid="image-group"]',
     '[data-carousel]', '[data-slide-count]', '[data-total-slides]', '[data-testid="carousel"]', '[data-testid$="-carousel"]',
     '[data-testid="slider"]', '[data-slot="carousel"]', '.carousel', '.slider', '.swiper', '.embla', '.slick-slider', '.splide', '.snap-x',
   ].join(',');
   const slide = [
     '[aria-roledescription="slide" i]', '[aria-roledescription="slayt" i]',
+    '[data-slide]:not([data-slide=prev],[data-slide=next])', '[data-d-component="slide"]', '[data-swiper-slide-index]',
     '[data-slide-index]', '[data-carousel-item]', '[data-testid="slide"]', '[data-testid="carousel-item"]', '[data-testid^="carousel-item-"]',
     '[data-testid^="carousel-slide"]', '[data-slot="carousel-item"]', '.carousel-item', '.carousel-slide',
     '.slide', '.swiper-slide', '.embla__slide', '.slick-slide', '.splide__slide', '.snap-start', '.snap-center',
   ].join(',');
+  const trackHint = [
+    '[class*="overflow-x-auto"]', '[class*="overflow-x-scroll"]', '[class*="scrollbar-none"]', '[class*="scrollbar-hide"]',
+    '.overflow-auto', '.overflow-scroll', '[style*="overflow-x" i]', '[style*="overflow: auto" i]', '[style*="overflow:auto" i]',
+    '[style*="overflow: scroll" i]', '[style*="overflow:scroll" i]', '[style*="scroll-snap-type" i]',
+    '[data-carousel-track]', '[data-scroll-area-viewport]', '[data-radix-scroll-area-viewport]',
+  ].join(',');
+  const tabList = '[role="tablist"],[data-slot=tabs-list]';
+  const tabTrigger = '[role="tab"],[data-slot=tabs-trigger]';
+  const tabPanel = '[role="tabpanel"],[data-slot=tabs-content]';
   const disclosure = 'button[aria-expanded][aria-controls]:not([aria-haspopup])';
-  const selector = [carousel, slide, '[role="tablist"]', disclosure, 'details', ChatGPTTasks.selector].join(',');
+  const selector = [carousel, slide, trackHint, tabList, disclosure, 'details', ChatGPTTasks.selector].join(',');
+  const hasWidgets = root => !!root.querySelector(selector) || ChatGPTTasks.hasTextTasks(root);
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const label = (el) => (el?.getAttribute('aria-label') || el?.title || el?.textContent || '').trim();
   const media = 'img,canvas,video,svg[viewBox]';
@@ -66,7 +80,7 @@
     let last;
     const deadline = started + 6000;
     while (Date.now() < deadline) {
-      await delay(100);
+      await delay(40);
       if (location.href !== url) incomplete();
       const panel = readCurrent();
       if (!hasContent(panel) || panel.matches('[aria-busy=true]') ||
@@ -83,15 +97,34 @@
     incomplete();
   }
 
+  const pageCount = /^(?:(?:slide|page|slayt|sayfa|görsel|resim|image|item)\s*)?(\d+)\s*(?:\/|of)\s*(\d+)$/iu;
+  const pageNav = '[data-pagination],.pagination,.swiper-pagination,[data-testid*="pagination"],[data-slot=pagination]';
+  const slidesOutside = 'pre, code, table, nav, [role=toolbar], [role=tablist], [role=listbox]';
+
+  function unmarkedCards(track, scrollOnly = false) {
+    let row = track;
+    // Scroll container → optional inner flex row → cards.
+    for (let depth = 0; depth < 2 && row.childElementCount === 1; depth++) {
+      const child = row.firstElementChild;
+      if (!child.matches('div,ul,ol,section,[role=list]') || !child.childElementCount) break;
+      if (!child.matches('.flex,.inline-flex,.grid,ul,ol,[role=list],[data-carousel-track]') &&
+          !/(flex|grid)/.test(getComputedStyle(child).display)) break;
+      row = child;
+    }
+    return Array.from(row.children).filter(el =>
+      !el.matches(pageNav + ',' + slidesOutside + ',[aria-hidden=true]:empty,script,style') &&
+      (scrollOnly || !el.matches('button,[role=button]') || el.querySelector('img,picture,canvas')) &&
+      !pageCount.test(el.textContent.trim()) && hasContent(el));
+  }
+
   function slidesOf(root) {
     const nodes = Array.from(root.querySelectorAll(slide)).filter((el) =>
       !el.matches('.swiper-slide-duplicate,.slick-cloned,.splide__slide--clone,[data-clone=true]') &&
       !root.contains(el.parentElement.closest(slide)));
     if (nodes.length) return nodes;
-    const track = root.querySelector('[data-carousel-track],.carousel-inner,.swiper-wrapper,.embla__container') || root;
-    return Array.from(track.children).filter((el) =>
-      !el.matches('button,[role=button],nav,.pagination,[data-testid*=pagination]') &&
-      !/^\d+\s*(?:\/|of)\s*\d+$/i.test(el.textContent.trim()) && hasContent(el));
+    const track = root.querySelector('[data-carousel-track],.carousel-inner,.swiper-wrapper,.embla__container,.snap-x') ||
+      root.querySelector(trackHint) || root;
+    return unmarkedCards(track);
   }
 
   function position(el) {
@@ -103,26 +136,33 @@
     };
   }
 
-  function navigation(root) {
+  function navigation(root, slides) {
     const controls = { pages: new Map() };
     for (const el of root.querySelectorAll('button,[role=button]')) {
-      if (el.closest(carousel) !== root || el.closest(slide) || el.closest(ChatGPTTasks.selector)) continue;
-      const name = label(el) || el.dataset.testid || '';
-      const page = name.match(/^(?:go to )?(?:slide|page|slayt|sayfa)\s*(\d+)$/i);
+      if (el.closest(carousel) !== root || slides.some(item => item.contains(el)) || el.closest(ChatGPTTasks.selector)) continue;
+      const name = (label(el) || el.dataset.testid || '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      // Never operate on ChatGPT's response/branch switcher or action buttons.
+      if (/response|answer|branch|message|regenerate|yanıt|cevap|mesaj|yeniden/iu.test(name + ' ' + el.dataset.testid)) continue;
+      const page = name.match(/^(?:go to |show )?(?:slide|page|slayt|sayfa|image|görsel|resim|item)\s*(\d+)(?:\s*(?:\/|of)\s*\d+)?$/iu) ||
+        name.match(/^(\d+)\.?\s*(?:slayta|sayfaya|görsele|resme) git$/iu) ||
+        (el.closest(pageNav) && name.match(/^(\d+)$/));
+      const direction = name.match(/^(?:(?:carousel|slide|go to) )?(next|sonraki|ileri|previous|prev|önceki|geri)(?: (?:slide|page|image|item|slayt|sayfa|görsel|resim|slayta git|sayfaya git|görsele git|resme git))?(?: button)?$/iu)?.[1];
       if (page) controls.pages.set(Number(page[1]), el);
-      else if (/^(?:(?:carousel|slide)[- ])?(?:next|sonraki|ileri)(?:[- ](?:slide|page|slayt|sayfa|button))?$/i.test(name) || el.matches('.swiper-button-next,[data-slide=next]')) controls.next = el;
-      else if (/^(?:(?:carousel|slide)[- ])?(?:previous|prev|önceki|geri)(?:[- ](?:slide|page|slayt|sayfa|button))?$/i.test(name) || el.matches('.swiper-button-prev,[data-slide=prev]')) controls.prev = el;
+      else if (/^(next|sonraki|ileri)$/iu.test(direction) || el.matches('.swiper-button-next,[data-slide=next],[data-slot=carousel-next]')) controls.next = el;
+      else if (direction || el.matches('.swiper-button-prev,[data-slide=prev],[data-slot=carousel-previous]')) controls.prev = el;
     }
     return controls;
   }
 
-  function selectedSlide(slides) {
+  function selectedSlide(slides, root) {
     const selected = slides.find((el) => el.matches('[aria-current=true],[aria-current=page],[aria-selected=true],[data-state=active],.swiper-slide-active,.slick-current'));
     if (selected) return selected;
     const visible = slides.filter((el) => !el.matches('[hidden],[aria-hidden=true],[inert]'));
     // Native scroll-snap carousels may only expose the position of their track.
-    const track = visible[0]?.parentElement;
-    if (visible.length < 2 || !track.scrollLeft) return visible[0];
+    if (visible.length < 2) return visible[0];
+    let track = visible[0].parentElement;
+    while (track && track !== root && !track.scrollLeft) track = track.parentElement;
+    if (!track?.scrollLeft) return visible[0];
     const bounds = track.getBoundingClientRect();
     const start = getComputedStyle(track).direction === 'rtl' ? 'right' : 'left';
     const distance = (el) => Math.abs(el.getBoundingClientRect()[start] - bounds[start]);
@@ -130,16 +170,19 @@
   }
 
   function current(root) {
-    const panel = selectedSlide(slidesOf(root));
-    const status = Array.from(root.querySelectorAll('[aria-live],[data-testid*="pagination"],.swiper-pagination,.pagination,span,div'))
-      .find((el) => !el.closest(slide) && /^(\d+)\s*(?:\/|of)\s*(\d+)$/i.test(el.textContent.trim()));
-    const count = status?.textContent.trim().match(/^(\d+)\s*(?:\/|of)\s*(\d+)$/i);
-    const controls = navigation(root);
-    const dot = Array.from(controls.pages).find(([, el]) => el.matches('[aria-current=true],[aria-selected=true]'));
+    const slides = slidesOf(root);
+    const panel = selectedSlide(slides, root);
+    // Counts inside a card (for example "0/7" tasks) are not page numbers.
+    const status = Array.from(root.querySelectorAll('[aria-live],span,div,' + pageNav))
+      .find(el => pageCount.test(el.textContent.trim()) && !el.querySelector('button,[role=button]') &&
+        !slides.some(item => item.contains(el)));
+    const count = status?.textContent.trim().match(pageCount);
+    const controls = navigation(root, slides);
+    const dot = Array.from(controls.pages).find(([, el]) => el.matches('[aria-current=true],[aria-current=page],[aria-selected=true],[data-state=active]'));
     const total = position(panel).total || position(root).total || Number(count?.[2]) || controls.pages.size;
     const pager = Number(count?.[1]) || dot?.[0];
     const index = pager || position(panel).index || position(root).index;
-    return { panel, index, total, controls, status, pager };
+    return { panel, index, total, controls, status, pager, slides };
   }
 
   // Some sliders expose no numbers, only two controls disabled at the ends.
@@ -180,7 +223,7 @@
 
   async function flattenCarousel(root, copies, capture, url, group) {
     const initial = current(root);
-    const originals = slidesOf(root).filter((el) => el !== initial.status);
+    const originals = initial.slides.filter((el) => el !== initial.status);
     let total = initial.total || originals.length;
     if (!total) return;
     if (!originals.length || !Number.isSafeInteger(total) || total < 1) incomplete();
@@ -234,7 +277,17 @@
     } finally {
       if (navigated && root.isConnected && location.href === url) await goTo(initial.index);
     }
+    if (pages.size !== total) incomplete();
+    installSlides(root, originals, copies, pages, group, active);
+    copies.get(root).querySelectorAll('.slick-cloned,.swiper-slide-duplicate,.splide__slide--clone,[data-clone=true]').forEach((el) => el.remove());
+    const { pages: dots, prev, next } = initial.controls;
+    for (const control of [initial.status, prev, next, ...dots.values()]) copies.get(control)?.remove();
+  }
+
+  function installSlides(root, originals, copies, pages, group, active) {
+    const total = pages.size;
     const first = copies.get(originals[0]);
+    if (!first?.parentElement || !copies.has(root)) incomplete();
     const anchor = document.createComment('slides');
     first.before(anchor);
     reveal(first.parentElement, copies.get(root).parentElement);
@@ -245,17 +298,33 @@
       anchor.before(section(body, i + ' / ' + total, { kind: 'carousel', group, active: i === active, index: i, total }));
     }
     anchor.remove();
-    copies.get(root).querySelectorAll('.slick-cloned,.swiper-slide-duplicate,.splide__slide--clone,[data-clone=true]').forEach((el) => el.remove());
-    const { pages: dots, prev, next } = initial.controls;
-    for (const control of [initial.status, prev, next, ...dots.values()]) copies.get(control)?.remove();
+  }
+
+  // Some horizontally scrolling answer strips have no carousel ARIA roles or
+  // arrows. Only copy their already-mounted children. Never click inferred UI.
+  function flattenScrollStrip(track, copies, nextGroup) {
+    if (track.closest(slidesOutside) || track.querySelector('table,pre,' + tabList)) return;
+    const cards = unmarkedCards(track, true);
+    if (cards.length < 2 || cards.some(el => !copies.get(el)?.parentElement)) return;
+    const style = getComputedStyle(track);
+    const snap = /^(x|inline|both)/.test(style.scrollSnapType);
+    if (!snap) {
+      if (!/^(auto|scroll)$/.test(style.overflowX) || track.scrollWidth <= track.clientWidth + 2) return;
+      // A table or a wide vertical list is scrollable too, but is not a pager.
+      const first = cards[0].getBoundingClientRect();
+      if (!first.width || !cards.some(el => Math.abs(el.getBoundingClientRect().left - first.left) > first.width / 2)) return;
+    }
+    const active = cards.indexOf(selectedSlide(cards, track)) + 1 || 1;
+    const pages = new Map(cards.map((card, i) => [i + 1, copies.get(card)]));
+    installSlides(track, cards, copies, pages, nextGroup(), active);
   }
 
   async function flattenTabs(list, root, copies, capture, url, group) {
-    const tabs = Array.from(list.querySelectorAll('[role=tab]')).filter((tab) => tab.closest('[role=tablist]') === list);
+    const tabs = Array.from(list.querySelectorAll(tabTrigger)).filter((tab) => tab.closest(tabList) === list);
     if (!tabs.length || list.closest('nav, [role=toolbar]')) return;
     const scope = list.parentElement;
-    const panels = () => Array.from(scope.querySelectorAll('[role=tabpanel]'));
-    const selected = () => tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+    const panels = () => Array.from(scope.querySelectorAll(tabPanel));
+    const selected = () => tabs.findIndex(tab => tab.matches('[aria-selected=true],[data-state=active]'));
     const initial = selected();
     const findPanel = (i) => {
       const id = tabs[i].getAttribute('aria-controls');
@@ -329,12 +398,17 @@
     }
     for (const button of root.querySelectorAll(disclosure)) await flattenDisclosure(button, root, copies, capture, url, nextGroup());
     // Process nested controls before the containing panels are detached.
-    const widgets = new Set(root.querySelectorAll(carousel + ',[role=tablist]'));
+    const widgets = new Set(Array.from(root.querySelectorAll([carousel, tabList].join(',')))
+      .filter(el => !el.matches('input[type=range],[role=slider]')));
     for (const item of root.querySelectorAll(slide)) {
       if (!item.closest(carousel) && !item.parentElement.closest(slide)) widgets.add(item.parentElement);
     }
+    for (const track of root.querySelectorAll(trackHint)) {
+      if (track.closest(carousel) || widgets.has(track) || track.querySelector([carousel, slide, trackHint].join(','))) continue;
+      flattenScrollStrip(track, copies, nextGroup);
+    }
     for (const widget of Array.from(widgets).reverse()) {
-      if (widget.matches('[role=tablist]')) await flattenTabs(widget, root, copies, capture, url, nextGroup());
+      if (widget.matches(tabList)) await flattenTabs(widget, root, copies, capture, url, nextGroup());
       else {
         // A scroll-snap track inside a carousel belongs to the same widget.
         const outer = widget.parentElement?.closest(carousel);
@@ -342,6 +416,7 @@
         await flattenCarousel(widget, copies, capture, url, nextGroup());
       }
     }
+    ChatGPTTasks.markText(copies.get(root));
   }
-  globalThis.ChatGPTInteractive = { selector, flatten };
+  globalThis.ChatGPTInteractive = { selector, hasWidgets, flatten };
 })();

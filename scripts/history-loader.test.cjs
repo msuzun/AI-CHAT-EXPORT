@@ -48,6 +48,51 @@ function turn(index) {
   return { _historyKey: 'turn-' + index, _turnIndex: index, role, html: role === 'user' ? 'Repeat' : 'Answer' };
 }
 
+test('mounted turns skip a very tall transcript in two jumps and restore position', async () => {
+  const f = fixture();
+  f.chat.scrollHeight = 800000;
+  const jumps = [];
+  const scroll = f.chat.scrollTo;
+  f.chat.scrollTo = function (options) { jumps.push(options.top); scroll.call(this, options); };
+  const messages = Array.from({ length: 200 }, (_, index) => turn(index + 1));
+  f.anchor.getBoundingClientRect = () => ({ top: -f.chat.scrollTop });
+  const tail = { getBoundingClientRect: () => ({ bottom: f.chat.scrollHeight - f.chat.scrollTop }) };
+  const result = await f.collect(() => ({ messages, anchor: f.anchor, tail }));
+  assert.deepEqual(Array.from(result.messages), messages);
+  assert.deepEqual(jumps, [799500, 0, 250]);
+  assert.ok(f.now() < 2000);
+});
+
+test('a complete verified batch avoids any history traversal', async () => {
+  const f = fixture();
+  let reads = 0;
+  await f.collect(() => {
+    reads++;
+    return { complete: true, messages: [turn(1), turn(2)], anchor: f.anchor };
+  });
+  assert.equal(reads, 1);
+  assert.equal(f.chat.scrollTop, 250);
+});
+
+test('mounted widgets take precedence over fast text recovery during navigation', async () => {
+  const f = fixture();
+  const result = await f.collect(() => ({
+    messages: f.now() < 700 ? [] : [turn(1), { ...turn(2), html: 'Interactive task' }], anchor: f.anchor,
+  }), async () => [turn(1), turn(2)]);
+  assert.equal(result.messages[1].html, 'Interactive task');
+});
+
+test('unindexed, disconnected windows cannot be silently stitched together', async () => {
+  const f = fixture();
+  let reads = 0;
+  await assert.rejects(f.collect(() => {
+    const start = reads++ === 0 ? 1 : 7;
+    return { messages: [turn(start), turn(start + 1)].map(m => ({ ...m, _turnIndex: null })), anchor: f.anchor };
+  }), { code: 'HISTORY_INCOMPLETE' });
+  assert.equal(f.chat.scrollTop, 250);
+  assert.ok(f.cleaned());
+});
+
 test('a stalled first message fails after 45 seconds without leaving the progress overlay', async () => {
   const f = fixture();
   const result = f.collect(report => {

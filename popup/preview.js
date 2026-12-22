@@ -38,62 +38,6 @@ function buildExportBaseName(title, exportOptions) {
   return stamp ? `${base}_${stamp}` : base;
 }
 
-function normalizeExportOptions(options) {
-  return {
-    messageFilter: options?.messageFilter || 'all',
-    labelLanguage: options?.labelLanguage || 'tr',
-    dateStampMode: options?.dateStampMode || 'none',
-    dateRangeStart: options?.dateRangeStart || '',
-    dateRangeEnd: options?.dateRangeEnd || '',
-    syntaxHighlight: options?.syntaxHighlight !== false,
-    exportedAt: options?.exportedAt || new Date().toISOString(),
-  };
-}
-
-function htmlEscape(s) {
-  const d = document.createElement('div');
-  d.textContent = s || '';
-  return d.innerHTML;
-}
-
-/** Batch export icin previewChats'tan exportData olusturur. Storage kesilmesine karsi guvenlik. */
-function mergeChatsForExport(chats, appName) {
-  const mergedMessages = [];
-  (chats || []).forEach((chat, idx) => {
-    const title = chat?.title || `Sohbet ${idx + 1}`;
-    const sourceUrl = chat?.sourceUrl || '';
-    const heading = [
-      `<h2 style="margin:0 0 6px 0;">${idx + 1}. ${htmlEscape(title)}</h2>`,
-      sourceUrl ? `<p style="margin:0;color:#64748b;font-size:12px;">${htmlEscape(sourceUrl)}</p>` : '',
-    ].join('');
-    mergedMessages.push({ role: 'meta', html: heading });
-    mergedMessages.push(...(chat.messages || []));
-  });
-  return {
-    title: `${appName} Tum Sohbetler (${(chats || []).length})`,
-    theme: chats?.[0]?.theme,
-    messages: mergedMessages,
-  };
-}
-
-async function applyThemeFromSettings() {
-  try {
-    const settings = await Ext.storage.sync.get({ theme: 'system' });
-    const theme = settings.theme || 'system';
-    const resolved =
-      theme === 'system'
-        ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light'
-        : theme;
-    document.body.classList.toggle('theme-dark', resolved === 'dark');
-  } catch (_) {}
-}
-
-async function generatePdf(data, appName, exportOptions) {
-  return generateVerifiedPdf(data, appName, exportOptions);
-}
-
 async function downloadFile(blob, filename) {
   const url = URL.createObjectURL(blob);
   try { await Ext.downloads.download({ url, filename: filename || 'chat_export', saveAs: true }); }
@@ -104,8 +48,7 @@ async function exportToFormat(format, data, appName, exportOptions) {
   const baseName = buildExportBaseName(data.title, exportOptions);
   switch (format) {
     case 'pdf': {
-      if (typeof html2pdf === 'undefined') throw new Error('PDF kutuphanesi yuklenemedi.');
-      const blob = await generatePdf(data, appName, exportOptions);
+      const blob = await generateVerifiedPdf(data, appName, exportOptions);
       return downloadFile(blob, `${baseName}.pdf`);
     }
     case 'markdown': {
@@ -117,12 +60,8 @@ async function exportToFormat(format, data, appName, exportOptions) {
       return downloadFile(blob, `${baseName}.doc`);
     }
     case 'html': {
-      const blob = exportHtml(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.html`);
-    }
-    case 'interactive': {
       const blob = exportInteractiveHtml(data, appName, exportOptions);
-      return downloadFile(blob, `${baseName}.interactive.html`);
+      return downloadFile(blob, `${baseName}.html`);
     }
     case 'txt': {
       const blob = exportPlainText(data, appName, exportOptions);
@@ -135,17 +74,17 @@ async function exportToFormat(format, data, appName, exportOptions) {
 
 function renderChatPreview(chat, format, appName, exportOptions) {
   if (format === 'markdown') {
-    return `<div class="chat-card"><div class="plain-preview">${htmlEscape(buildMarkdownText(chat, appName, exportOptions))}</div></div>`;
+    return `<div class="chat-card"><div class="plain-preview">${escapeHtml(buildMarkdownText(chat, appName, exportOptions))}</div></div>`;
   }
   if (format === 'txt') {
-    return `<div class="chat-card"><div class="plain-preview">${htmlEscape(buildPlainText(chat, appName, exportOptions))}</div></div>`;
+    return `<div class="chat-card"><div class="plain-preview">${escapeHtml(buildPlainText(chat, appName, exportOptions))}</div></div>`;
   }
 
   const base = buildBaseHtml(chat, appName, exportOptions);
-  const urlLine = chat.sourceUrl ? `<p>${htmlEscape(chat.sourceUrl)}</p>` : '';
+  const urlLine = chat.sourceUrl ? `<p>${escapeHtml(chat.sourceUrl)}</p>` : '';
   return `<div class="chat-card">
     <div class="chat-meta">
-      <h2>${htmlEscape(chat.title || `${appName} Sohbet`)}</h2>
+      <h2>${escapeHtml(chat.title || `${appName} Sohbet`)}</h2>
       ${urlLine}
     </div>
     ${base.blocks}
@@ -153,13 +92,14 @@ function renderChatPreview(chat, format, appName, exportOptions) {
 }
 
 async function init() {
-  await applyThemeFromSettings();
   const settings = await ExportSettings.load();
+  const dark = settings.theme === 'dark' ||
+    (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.body.classList.toggle('theme-dark', dark);
   const en = settings.language === 'en';
   document.documentElement.lang = settings.language;
   document.title = en ? 'Export preview' : 'Dışa aktarma önizlemesi';
   for (const [id, label] of Object.entries(en ? {cancelBtn:'Cancel',confirmBtn:'Save export',prevBtn:'Previous',nextBtn:'Next'} : {cancelBtn:'İptal',confirmBtn:'Dışa aktar',prevBtn:'Önceki',nextBtn:'Sonraki'})) document.getElementById(id).textContent = label;
-
 
   const titleEl = document.getElementById('title');
   const subtitleEl = document.getElementById('subtitle');
@@ -190,15 +130,16 @@ async function init() {
 
   const payload = response.payload;
   const exportOptions = normalizeExportOptions(payload.exportOptions);
-  const previewChats = Array.isArray(payload.previewChats) ? payload.previewChats : [];
-  const total = previewChats.length || 1;
+  const { previewChats } = payload;
+  const total = previewChats.length;
+  statusEl.textContent = payload.infoText || '';
   let page = 0;
 
-  const interactive = payload.format === 'interactive';
+  const interactive = payload.format === 'html';
   const formatLabel = interactive ? (en ? 'Interactive HTML' : 'Etkileşimli HTML') : payload.format.toUpperCase();
   titleEl.textContent = `${payload.appName} - ${formatLabel} ${en ? 'Preview' : 'Önizleme'}`;
   subtitleEl.textContent =
-    payload.scope === 'all'
+    payload.scope !== 'current'
       ? (en ? `Batch preview (${total} conversations).` : `Toplu önizleme (${total} sohbet).`)
       : (en ? 'Current conversation preview.' : 'Aktif sohbet önizlemesi.');
 
@@ -211,7 +152,7 @@ async function init() {
   }
 
   function render() {
-    const chat = previewChats[page] || payload.exportData;
+    const chat = previewChats[page];
     if (interactive) {
       const host = document.createElement('div');
       host.style.height = '100%';
@@ -252,10 +193,7 @@ async function init() {
     confirmBtn.disabled = true;
     statusEl.textContent = en ? 'Creating export…' : 'Dosya oluşturuluyor…';
     try {
-      let dataToExport = payload.exportData;
-      if (Array.isArray(previewChats) && previewChats.length > 1) {
-        dataToExport = mergeChatsForExport(previewChats, payload.appName);
-      }
+      const dataToExport = mergeChatsForExport(payload);
       await exportToFormat(payload.format, dataToExport, payload.appName, exportOptions);
       statusEl.textContent = en ? 'Download started. You can close this window.' : 'İndirme başlatıldı. Pencereyi kapatabilirsiniz.';
       await Ext.runtime.sendMessage({ action: 'PREVIEW_CLEAR_PAYLOAD', token });

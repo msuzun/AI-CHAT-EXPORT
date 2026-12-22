@@ -2,12 +2,12 @@ const text = {
   tr: {
     title: 'Chat Export for ChatGPT — Ayarlar', hint: 'Arayüz dili sağ tık menüsüne de uygulanır. Değişiklikleri Kaydet ile uygulayın.', save: 'Kaydet', reset: 'Varsayılana dön', saved: 'Ayarlar kaydedildi.', resetDone: 'Varsayılan ayarlar geri yüklendi.', error: 'Ayarlar kaydedilemedi. Tekrar deneyin.',
     labels: ['Dışa aktarma biçimi','Pano biçimi','Mesaj filtresi','Çıktı etiketlerinin dili','Tarih damgası','Kod renklendirme','Arayüz dili','Tema'],
-    values: { pdf:'PDF',markdown:'Markdown',word:'Word (.doc)',html:'HTML',interactive:'Etkileşimli HTML (.html)',txt:'Düz metin',all:'Tüm mesajlar',user:'Kullanıcı',assistant:'Asistan',tr:'Türkçe',en:'English',none:'Yok',filename:'Dosya adında',content:'İçerikte',both:'Her ikisinde',true:'Açık',false:'Kapalı',system:'Sistem',light:'Açık',dark:'Koyu' },
+    values: { pdf:'PDF',markdown:'Markdown',word:'Word (.doc)',html:'Etkileşimli HTML (.html)',txt:'Düz metin',all:'Tüm mesajlar',user:'Kullanıcı',assistant:'Asistan',tr:'Türkçe',en:'English',none:'Yok',filename:'Dosya adında',content:'İçerikte',both:'Her ikisinde',true:'Açık',false:'Kapalı',system:'Sistem',light:'Açık',dark:'Koyu' },
   },
   en: {
     title: 'Chat Export for ChatGPT — Settings', hint: 'Interface language also applies to the right-click menu. Select Save to apply changes.', save: 'Save', reset: 'Restore defaults', saved: 'Settings saved.', resetDone: 'Default settings restored.', error: 'Could not save settings. Please try again.',
     labels: ['Export format','Clipboard format','Message filter','Export label language','Date stamp','Syntax highlighting','Interface language','Theme'],
-    values: { pdf:'PDF',markdown:'Markdown',word:'Word (.doc)',html:'HTML',interactive:'Interactive HTML (.html)',txt:'Plain text',all:'All messages',user:'User',assistant:'Assistant',tr:'Türkçe',en:'English',none:'None',filename:'Filename',content:'Content',both:'Both',true:'On',false:'Off',system:'System',light:'Light',dark:'Dark' },
+    values: { pdf:'PDF',markdown:'Markdown',word:'Word (.doc)',html:'Interactive HTML (.html)',txt:'Plain text',all:'All messages',user:'User',assistant:'Assistant',tr:'Türkçe',en:'English',none:'None',filename:'Filename',content:'Content',both:'Both',true:'On',false:'Off',system:'System',light:'Light',dark:'Dark' },
   },
 };
 const keys = Object.keys(ExportSettings.defaults);

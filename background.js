@@ -5,52 +5,14 @@ import { PlatformManager } from './platforms/platformManager.js';
 const SUPPORTED_PATTERNS = PlatformManager.getAllPatterns();
 
 const MENU_ROOT = 'ai_chat_export_root';
-const MENU_TO_FORMAT = {
-  ai_chat_export_pdf: 'pdf',
-  ai_chat_export_markdown: 'markdown',
-  ai_chat_export_word: 'word',
-  ai_chat_export_html: 'html',
-  ai_chat_export_interactive: 'interactive',
-  ai_chat_export_txt: 'txt',
-};
-
+const MENU_TO_FORMAT = new Map(ExportSettings.choices.defaultFormat.map(format => ['ai_chat_export_' + format, format]));
 
 const PREVIEW_KEY_PREFIX = 'preview_payload_';
+const PREVIEW_TAB_PREFIX = 'preview_tab_';
 
 // An export cannot outlive its service worker. A stored flag can outlive it
 // and leave newly opened popups waiting for an operation that no longer exists.
 let activeExport = null;
-
-function sanitizeFilenameForDownload(rawName, fallbackExt = 'txt') {
-  const value = String(rawName || '').trim();
-  if (!value) return `chat_export.${fallbackExt}`;
-
-  // Türkçe karakter dönüşümü
-  const trMap = { ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U' };
-  let cleaned = value.replace(/[çÇğĞıİöÖşŞüÜ]/g, (c) => trMap[c] || c);
-  cleaned = cleaned
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[\x00-\x1f\x80-\x9f]/g, '')
-    .replace(/[<>:"/\\|?*]/g, '_')
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^[_. ]+|[_. ]+$/g, '');
-
-  const parts = cleaned.split('.');
-  const ext = parts.length > 1 ? parts.pop() : fallbackExt;
-  let base = parts.join('.').replace(/^[_. ]+|[_. ]+$/g, '').trim();
-  if (!base || base.length < 2) base = 'chat_export';
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `export_${base}`;
-  const safeExt = String(ext || fallbackExt).replace(/[^a-z0-9]/gi, '').toLowerCase() || fallbackExt;
-  return `${base.slice(0, 80)}.${safeExt}`;
-}
-
-function getSiteByUrl(rawUrl) {
-  return PlatformManager.getPlatform(rawUrl);
-}
 
 let menuUpdate = Promise.resolve();
 function createContextMenus() {
@@ -62,8 +24,8 @@ function createContextMenus() {
 async function rebuildContextMenus() {
   const { language } = await ExportSettings.load();
   const titles = language === 'en'
-    ? ['Export to PDF', 'Export to Markdown', 'Export to Word', 'Export to HTML', 'Export to interactive HTML', 'Export to plain text']
-    : ["PDF'e aktar", "Markdown'a aktar", "Word'e aktar", "HTML'e aktar", "Etkileşimli HTML'e aktar", 'Düz metne aktar'];
+    ? { pdf: 'Export to PDF', markdown: 'Export to Markdown', word: 'Export to Word', html: 'Export to interactive HTML', txt: 'Export to plain text' }
+    : { pdf: "PDF'e aktar", markdown: "Markdown'a aktar", word: "Word'e aktar", html: "Etkileşimli HTML'e aktar", txt: 'Düz metne aktar' };
   const create = (details) => new Promise((resolve, reject) => {
     Ext.contextMenus.create(details, () => {
       const error = Ext.runtime.lastError;
@@ -73,143 +35,75 @@ async function rebuildContextMenus() {
   });
   await Ext.contextMenus.removeAll();
   await create({
-      id: MENU_ROOT,
-      title: 'Chat Export for ChatGPT',
-      contexts: ['page'],
-      documentUrlPatterns: SUPPORTED_PATTERNS,
-    });
+    id: MENU_ROOT,
+    title: 'Chat Export for ChatGPT',
+    contexts: ['page'],
+    documentUrlPatterns: SUPPORTED_PATTERNS,
+  });
 
-  for (const [index, id] of Object.keys(MENU_TO_FORMAT).entries()) {
+  for (const [id, format] of MENU_TO_FORMAT) {
     await create({
       id,
       parentId: MENU_ROOT,
-      title: titles[index],
+      title: titles[format],
       contexts: ['page'],
       documentUrlPatterns: SUPPORTED_PATTERNS,
     });
   }
 }
 
-async function ensureContentScript(tabId) {
+// Manifest scripts normally run at document_idle. Only tabs that were open
+// before installation or an extension reload need a one-time injection.
+async function sendToChat(tabId, request) {
   try {
-    await Ext.scripting.executeScript({
-      target: { tabId },
-      files: Ext.runtime.getManifest().content_scripts[0].js,
-    });
-  } catch (_) {}
+    const response = await Ext.tabs.sendMessage(tabId, request);
+    if (response != null) return response;
+  } catch (error) {
+    if (!/receiving end does not exist|could not establish connection/i.test(error.message)) throw error;
+  }
+  await Ext.scripting.executeScript({
+    target: { tabId }, files: Ext.runtime.getManifest().content_scripts[0].js,
+  });
+  return Ext.tabs.sendMessage(tabId, request);
 }
 
+function conversationUrl(url) {
+  const parsed = new URL(url);
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.href;
+}
 
-async function extractChat(tabId, siteId, includeApps = false) {
-
-  await ensureContentScript(tabId);
-
-  const response = await Ext.tabs.sendMessage(tabId, {
-    action: 'EXTRACT_CHAT',
-    siteId, includeApps,
-  });
+async function extractChat(tabId, siteId, includeApps, expectedUrl) {
+  const response = await sendToChat(tabId, { action: 'EXTRACT_CHAT', siteId, includeApps });
   if (response?.error) throw Object.assign(new Error(response.error), { code: response.code });
-  if (!response?.data?.messages?.length) throw new Error('Bu sayfada chat icerigi bulunamadi.');
-  return response.data;
-}
-
-async function waitForTabComplete(tabId, timeoutMs = 15000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const t = await Ext.tabs.get(tabId);
-    if (t?.status === 'complete') return;
-    await new Promise((r) => setTimeout(r, 250));
+  const data = response?.data;
+  if (!data?.messages?.length) throw new Error('Bu sayfada sohbet içeriği bulunamadı.');
+  if (expectedUrl && (!data.currentUrl || conversationUrl(data.currentUrl) !== expectedUrl)) {
+    throw new Error('Sohbet değişti. Aktarım durduruldu.');
   }
-  throw new Error('Export sayfasi zamaninda yuklenemedi.');
+  return data;
 }
 
-function normalizeChatUrlForCompare(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    u.hash = '';
-    u.search = '';
-    return u.href;
-  } catch (_) {
-    return String(rawUrl || '').trim();
+async function navigateToChat(tabId, url) {
+  await Ext.tabs.update(tabId, { url });
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    const tab = await Ext.tabs.get(tabId);
+    if (tab.status === 'complete' && tab.url && conversationUrl(tab.url) === url) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
   }
+  throw new Error('Seçilen sohbet zamanında yüklenemedi.');
 }
 
-async function waitForTabUrl(tabId, expectedUrl, timeoutMs = 20000) {
-  const expected = normalizeChatUrlForCompare(expectedUrl);
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const t = await Ext.tabs.get(tabId);
-    const current = normalizeChatUrlForCompare(t?.url || '');
-    if (current && current === expected) return t;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('Hedef sohbet URL yuklenemedi.');
+function uniqueChatLinks(siteId, urls) {
+  return [...new Set(urls.filter(url => PlatformManager.isLikelyChatUrl(siteId, url)).map(conversationUrl))];
 }
 
-function uniqueUrls(urls) {
-  const out = [];
-  const seen = new Set();
-  for (const raw of urls || []) {
-    try {
-      const normalized = new URL(raw).href;
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        out.push(normalized);
-      }
-    } catch (_) {}
-  }
-  return out;
-}
-
-function isLikelyChatUrl(siteId, rawUrl) {
-  return PlatformManager.isLikelyChatUrl(siteId, rawUrl);
-}
-
-async function getChatLinks(tabId, siteId) {
-
-  const response = await Ext.tabs.sendMessage(tabId, { action: 'EXTRACT_CHAT_LINKS', siteId });
+async function getChatLinks(tabId, siteId, originalUrl) {
+  const response = await sendToChat(tabId, { action: 'EXTRACT_CHAT_LINKS', siteId });
   if (response?.error) throw new Error(response.error);
-  return response?.links || [];
-}
-
-async function extractCurrentChat(tabId, siteId, expectedUrl = '', includeApps = false) {
-  let lastError = 'Bu sayfada chat icerigi bulunamadi.';
-  const expected = expectedUrl ? normalizeChatUrlForCompare(expectedUrl) : '';
-  for (let i = 0; i < 16; i++) {
-    try {
-      const data = await extractChat(tabId, siteId, includeApps);
-      const currentUrl = data?.currentUrl || '';
-      const urlMatched = !expected || (currentUrl && normalizeChatUrlForCompare(currentUrl) === expected);
-      const hasMessages = data?.messages?.length > 0;
-      if (urlMatched && hasMessages) return data;
-      if (!hasMessages) lastError = 'Sohbet icerigi henuz yuklenmedi, tekrar deneniyor.';
-    } catch (err) {
-      if (err?.code === 'HISTORY_INCOMPLETE') throw err;
-      lastError = err?.message || lastError;
-    }
-    await new Promise((r) => setTimeout(r, 800));
-  }
-  throw new Error(lastError);
-}
-
-function escapeHtml(text) {
-  const s = String(text ?? '');
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function mergeChatsForExport(chats, appName) {
-  const mergedMessages = [];
-  chats.forEach((chat, idx) => {
-    const title = chat?.title || `Sohbet ${idx + 1}`;
-    const sourceUrl = chat?.sourceUrl || '';
-    const heading = [
-      `<h2 style="margin:0 0 6px 0;">${idx + 1}. ${escapeHtml(title)}</h2>`,
-      sourceUrl ? `<p style="margin:0;color:#64748b;font-size:12px;">${escapeHtml(sourceUrl)}</p>` : '',
-    ].join('');
-    mergedMessages.push({ role: 'meta', html: heading });
-    mergedMessages.push(...(chat.messages || []));
-  });
-  return { title: `${appName} Tum Sohbetler (${chats.length})`, messages: mergedMessages };
+  return uniqueChatLinks(siteId, [originalUrl, ...(response?.links || [])]);
 }
 
 function parseDateBoundary(value, isEnd) {
@@ -245,104 +139,105 @@ function filterDataByDateRange(data, rangeStart, rangeEnd) {
   return { ...data, messages: filtered };
 }
 
-async function collectAllChatsFromLinks(tabId, siteInfo, originalUrl, includeApps) {
-  await ensureContentScript(tabId);
-  let links = await getChatLinks(tabId, siteInfo.id);
-  if (originalUrl) links = uniqueUrls([originalUrl, ...links]);
-  links = links.filter((u) => isLikelyChatUrl(siteInfo.id, u));
-  if (!links.length) throw new Error('Gecerli sohbet linki bulunamadi. Once sohbet gecmis listesini acin.');
+async function collectChats(tabId, siteId, scope, selectedBatchItems, includeApps) {
+  if (scope === 'current') return { chats: [await extractChat(tabId, siteId, includeApps)], total: 1 };
+
+  const { url: originalUrl } = await Ext.tabs.get(tabId);
+  const urls = scope === 'all'
+    ? await getChatLinks(tabId, siteId, originalUrl)
+    : uniqueChatLinks(siteId, selectedBatchItems.map(item => item.href));
+  if (!urls.length) throw new Error(scope === 'selected' ? 'Hiçbir sohbet seçilmedi.' : 'Sohbet bağlantısı bulunamadı.');
 
   const chats = [];
-  const failed = [];
-  for (let i = 0; i < links.length; i++) {
-    const url = links[i];
-    try {
-      await Ext.tabs.update(tabId, { url });
-      await waitForTabComplete(tabId);
-      await waitForTabUrl(tabId, url);
-      await new Promise((r) => setTimeout(r, 1200));
-      const data = await extractCurrentChat(tabId, siteInfo.id, url, includeApps);
-      chats.push({ ...data, sourceUrl: url });
-    } catch (err) {
-      failed.push({ url, reason: err?.message || 'Bilinmeyen hata' });
+  let firstError;
+  let navigated = false;
+  try {
+    for (const url of urls) {
+      try {
+        if (navigated || conversationUrl(originalUrl) !== url) {
+          navigated = true;
+          await navigateToChat(tabId, url);
+        }
+        const data = await extractChat(tabId, siteId, includeApps, url);
+        chats.push({ ...data, sourceUrl: url });
+      } catch (error) {
+        firstError ||= error;
+      }
     }
+  } finally {
+    if (navigated && originalUrl) await Ext.tabs.update(tabId, { url: originalUrl }).catch(() => {});
   }
-  if (originalUrl) {
-    try {
-      await Ext.tabs.update(tabId, { url: originalUrl });
-    } catch (_) {}
-  }
-  return { chats, failed, total: links.length };
+  if (!chats.length) throw firstError;
+  return { chats, total: urls.length };
 }
 
-async function collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems, includeApps) {
-  const chats = [];
-  const failed = [];
-  for (let i = 0; i < selectedBatchItems.length; i++) {
-    const item = selectedBatchItems[i];
-    if (!item?.href) continue;
-    try {
-      await Ext.tabs.update(tabId, { url: item.href });
-      await waitForTabComplete(tabId);
-      await waitForTabUrl(tabId, item.href);
-      await new Promise((r) => setTimeout(r, 1200));
-      const data = await extractCurrentChat(tabId, siteInfo.id, item.href, includeApps);
-      chats.push({ ...data, sourceUrl: item.href });
-    } catch (err) {
-      failed.push({ title: item.title, reason: err?.message || 'Hata' });
-    }
-  }
-  return { chats, failed, total: selectedBatchItems.length };
-}
-
-async function resolveDataByScopeInBackground(tabId, siteInfo, scope, includeApps, selectedBatchItems) {
-  await ensureContentScript(tabId);
-
-  if (scope === 'all') {
-    const tab = await Ext.tabs.get(tabId);
-    const result = await collectAllChatsFromLinks(tabId, siteInfo, tab?.url, includeApps);
-    if (!result.chats.length) {
-      const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
-      throw new Error(`Hicbir sohbet islenemedi.${detail}`);
-    }
-    const data = mergeChatsForExport(result.chats, siteInfo.name);
-    const infoText = result.failed.length > 0 ? `${result.chats.length}/${result.total} sohbet islendi.` : 'Islem basariyla tamamlandi.';
-    return { data, infoText, previewChats: result.chats };
-  }
-
-  if (scope === 'selected') {
-    if (!selectedBatchItems?.length) throw new Error('Hicbir sohbet secilmedi.');
-    const result = await collectSelectedChatsFromItems(tabId, siteInfo, selectedBatchItems, includeApps);
-    if (!result.chats.length) {
-      const detail = result.failed[0]?.reason ? ` Ilk hata: ${result.failed[0].reason}` : '';
-      throw new Error(`Hicbir sohbet islenemedi.${detail}`);
-    }
-    const data = mergeChatsForExport(result.chats, siteInfo.name);
-    const infoText = result.failed.length > 0 ? `${result.chats.length}/${result.total} sohbet islendi.` : 'Islem basariyla tamamlandi.';
-    return { data, infoText, previewChats: result.chats };
-  }
-
-  const data = await extractCurrentChat(tabId, siteInfo.id, '', includeApps);
-  return { data, infoText: 'Islem basariyla tamamlandi.', previewChats: [data] };
-}
-
-async function openExportPreviewFromBackground(payload) {
+async function openExportPreview(payload) {
   const token = `${Date.now()}_${crypto.randomUUID()}`;
-  await Ext.storage.local.set({ [PREVIEW_KEY_PREFIX + token]: payload || null });
-  const previewWindow = await Ext.windows.create({
-    url: Ext.runtime.getURL(`popup/preview.html?token=${encodeURIComponent(token)}`),
-    type: 'popup',
-    width: 1200,
-    height: 860,
-  });
-  await Ext.storage.local.set({ [PREVIEW_KEY_PREFIX + token]: { ...payload, _previewTabId: previewWindow.tabs?.[0]?.id, _savedAt: Date.now() } });
+  const key = PREVIEW_KEY_PREFIX + token;
+  // Store large media only once. A small tab index lets cleanup avoid reading
+  // every exported conversation whenever any browser tab closes.
+  await Ext.storage.local.set({ [key]: { ...payload, _savedAt: Date.now() } });
+  try {
+    const preview = await Ext.windows.create({
+      url: Ext.runtime.getURL(`popup/preview.html?token=${encodeURIComponent(token)}`),
+      type: 'popup', width: 1200, height: 860,
+    });
+    const previewTab = preview.tabs?.[0]?.id;
+    if (previewTab != null) await Ext.storage.local.set({ [PREVIEW_TAB_PREFIX + previewTab]: token });
+  } catch (error) {
+    await Ext.storage.local.remove(key);
+    throw error;
+  }
 }
 
-async function runExportInRunner(format, data, appName) {
-  const settings = await ExportSettings.load();
-  await openExportPreviewFromBackground({ format, appName, scope: 'current', exportData: data, previewChats: [data],
-    infoText: '', exportOptions: { messageFilter: settings.defaultMessageFilter, labelLanguage: settings.defaultLabelLanguage,
-    dateStampMode: settings.defaultDateStampMode, syntaxHighlight: settings.defaultSyntaxHighlight, exportedAt: new Date().toISOString() } });
+function resolveOptions(settings, options = {}) {
+  return {
+    messageFilter: options.messageFilter ?? settings.defaultMessageFilter,
+    labelLanguage: options.labelLanguage ?? settings.defaultLabelLanguage,
+    dateStampMode: options.dateStampMode ?? settings.defaultDateStampMode,
+    syntaxHighlight: options.syntaxHighlight ?? settings.defaultSyntaxHighlight,
+    dateRangeStart: options.dateRangeStart || '',
+    dateRangeEnd: options.dateRangeEnd || '',
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+// Popup, context menu and clipboard share the lock, settings, collection,
+// filters and error path. Only the destination differs after collection.
+async function runExport(request) {
+  const { tabId, siteInfo, selectedBatchItems = [], target = 'local' } = request;
+  const scope = request.scope === 'active' ? 'current' : request.scope || 'current';
+  const format = ExportSettings.normalizeFormat(request.format);
+  const clipboard = target === 'clipboard';
+  const formats = clipboard ? ExportSettings.choices.defaultClipboardFormat : ExportSettings.choices.defaultFormat;
+  if (!tabId || !siteInfo?.id || !formats.includes(format) || !['current', 'all', 'selected'].includes(scope)) {
+    return { ok: false, error: 'Geçersiz dışa aktarma isteği.' };
+  }
+  if (activeExport) return { ok: false, error: 'Devam eden dışa aktarma işleminin bitmesini bekleyin.' };
+  activeExport = { tabId, phase: 'waiting', count: 0 };
+  try {
+    const settings = await ExportSettings.load();
+    const exportOptions = resolveOptions(settings, request.exportOptions);
+    const { chats, total } = await collectChats(tabId, siteInfo.id, scope, selectedBatchItems, format === 'html');
+    const previewChats = chats.map(chat =>
+      filterDataByDateRange(chat, exportOptions.dateRangeStart, exportOptions.dateRangeEnd)
+    );
+    const notices = [];
+    if (chats.length < total) notices.push(settings.language === 'en'
+      ? `${chats.length} of ${total} conversations exported.`
+      : `${total} sohbetten ${chats.length} tanesi aktarıldı.`);
+    if (previewChats.some(chat => chat._dateRangeSkipped)) notices.push(settings.language === 'en'
+      ? 'The date range was skipped for conversations without timestamps.'
+      : 'Tarih bilgisi olmayan sohbetlerde tarih filtresi atlandı.');
+    const payload = { format, appName: siteInfo.name, scope, previewChats, infoText: notices.join(' '), exportOptions };
+    if (clipboard) return { ok: true, payload };
+    await openExportPreview(payload);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message || 'Dışa aktarma başarısız oldu.' };
+  } finally {
+    activeExport = null;
+  }
 }
 
 Ext.runtime.onInstalled.addListener(() => {
@@ -362,18 +257,28 @@ Ext.storage.onChanged.addListener((changes, areaName) => {
 });
 
 Ext.contextMenus.onClicked.addListener(async (info, tab) => {
-  const format = MENU_TO_FORMAT[info.menuItemId];
+  const format = MENU_TO_FORMAT.get(info.menuItemId);
   if (!format) return;
   if (!tab?.id || !tab?.url) return;
 
-  const siteInfo = getSiteByUrl(tab.url);
+  const siteInfo = PlatformManager.getPlatform(tab.url);
   if (!siteInfo) return;
 
-  try {
-    const data = await extractChat(tab.id, siteInfo.id, format === 'interactive');
-    await runExportInRunner(format, data, siteInfo.name);
-  } catch (err) {
-    console.error('Context export failed:', err?.message || err);
+  const result = await runExport({ tabId: tab.id, siteInfo, format });
+  // A context menu has no popup in which to display the shared error.
+  if (!result.ok) {
+    await Ext.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [result.error],
+      func: (message) => {
+        const notice = document.createElement('div');
+        notice.setAttribute('role', 'alert');
+        notice.textContent = message;
+        notice.style.cssText = 'position:fixed;bottom:20px;right:20px;max-width:360px;padding:14px;border-radius:10px;background:#7f1d1d;color:white;z-index:2147483647;font:14px system-ui';
+        document.body.append(notice);
+        setTimeout(() => notice.remove(), 8000);
+      },
+    }).catch(() => console.warn('[Chat Export]', result.error));
   }
 });
 
@@ -406,7 +311,7 @@ async function fetchMediaDataUrl(rawUrl) {
 Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== Ext.runtime.id) return;
   const fromPage = sender.url && !sender.url.startsWith(Ext.runtime.getURL(''));
-  if (fromPage && (!getSiteByUrl(sender.url) || !['HISTORY_PROGRESS', 'FETCH_MEDIA_DATA_URL'].includes(msg.action))) return;
+  if (fromPage && (!PlatformManager.getPlatform(sender.url) || !['HISTORY_PROGRESS', 'FETCH_MEDIA_DATA_URL'].includes(msg.action))) return;
 
   if (msg.action === 'GET_EXPORT_STATUS') {
     sendResponse({ active: !!activeExport, phase: activeExport?.phase, count: activeExport?.count });
@@ -427,12 +332,10 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.action === 'PREVIEW_SET_PAYLOAD') {
-    const token = `${Date.now()}_${crypto.randomUUID()}`;
-    Ext.storage.local
-      .set({ [PREVIEW_KEY_PREFIX + token]: { ...msg.payload, _savedAt: Date.now() } })
-      .then(() => sendResponse({ ok: true, token }))
-      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Preview payload saklanamadi.' }));
+  if (msg.action === 'GET_CHAT_LINKS') {
+    getChatLinks(msg.tabId, msg.siteId, msg.originalUrl)
+      .then(links => sendResponse({ ok: true, links }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
 
@@ -454,87 +357,28 @@ Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'PREVIEW_CLEAR_PAYLOAD') {
+    const keys = [PREVIEW_KEY_PREFIX + msg.token];
+    if (sender.tab?.id != null) keys.push(PREVIEW_TAB_PREFIX + sender.tab.id);
     Ext.storage.local
-      .remove(PREVIEW_KEY_PREFIX + msg.token)
+      .remove(keys)
       .then(() => sendResponse({ ok: true }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Preview verisi silinemedi.' }));
     return true;
   }
 
   if (msg.action === 'RUN_FULL_EXPORT') {
-    (async () => {
-      const { tabId, siteInfo, format, scope, exportOptions, selectedBatchItems, target } = msg;
-      if (!tabId || !siteInfo?.id) {
-        sendResponse({ ok: false, error: 'Eksik parametre.' });
-        return;
-      }
-      if (activeExport) {
-        sendResponse({ ok: false, error: 'Devam eden dışa aktarma işleminin bitmesini bekleyin.' });
-        return;
-      }
-      activeExport = { tabId, phase: 'waiting', count: 0 };
-      try {
-        const resolved = await resolveDataByScopeInBackground(
-          tabId,
-          siteInfo,
-          scope,
-          format === 'interactive',
-          selectedBatchItems || []
-        );
-        const rangeStart = exportOptions?.dateRangeStart;
-        const rangeEnd = exportOptions?.dateRangeEnd;
-        const filteredPreviewChats = (resolved.previewChats || []).map((chat) =>
-          filterDataByDateRange(chat, rangeStart, rangeEnd)
-        );
-        const dateRangeSkipped = filteredPreviewChats.some((c) => c._dateRangeSkipped);
-        let infoText = resolved.infoText || 'Islem basariyla tamamlandi.';
-        if (dateRangeSkipped && (rangeStart || rangeEnd)) {
-          infoText += ' (Tarih araligi filtresi: mesajlarda tarih bilgisi bulunamadigi icin atlanildi.)';
-        }
-        const filteredExportData =
-          scope === 'all' || scope === 'selected'
-            ? mergeChatsForExport(filteredPreviewChats, siteInfo.name)
-            : filteredPreviewChats[0];
-
-
-        await openExportPreviewFromBackground({
-          format,
-          appName: siteInfo.name,
-          scope,
-          exportData: filteredExportData,
-          previewChats: filteredPreviewChats,
-          infoText,
-          exportOptions: exportOptions || {},
-        });
-        sendResponse({ ok: true });
-      } catch (err) {
-        console.error('[Chat Export for ChatGPT] RUN_FULL_EXPORT error:', err);
-        sendResponse({ ok: false, error: err?.message || 'Export basarisiz.' });
-      } finally {
-        activeExport = null;
-      }
-    })();
-    return true;
-  }
-
-  if (msg.action === 'DOWNLOAD_FILE' || msg.action === 'DOWNLOAD_PDF') {
-    if (!/^data:(application\/(pdf|msword|octet-stream)|text\/(plain|html|markdown))[;,]/i.test(msg.dataUrl || '')) {
-      sendResponse({ ok: false, error: 'Geçersiz indirme içeriği.' }); return;
-    }
-    Ext.downloads.download({ url: msg.dataUrl, filename: sanitizeFilenameForDownload(msg.filename), saveAs: true })
-      .then(() => sendResponse({ ok: true }))
-      .catch((error) => sendResponse({ ok: false, error: error.message || 'İndirme iptal edildi.' }));
+    runExport(msg).then(sendResponse);
     return true;
   }
 });
 
 async function clearLegacyData() {
   const stored = await Ext.storage.local.get(null);
-  const keys = Object.keys(stored).filter((key) => key.startsWith(PREVIEW_KEY_PREFIX) || /^(notion|gdrive|onedrive)/.test(key) || key === 'exportInProgress');
+  const keys = Object.keys(stored).filter((key) => key.startsWith(PREVIEW_KEY_PREFIX) || key.startsWith(PREVIEW_TAB_PREFIX) || /^(notion|gdrive|onedrive)/.test(key) || key === 'exportInProgress');
   if (keys.length) await Ext.storage.local.remove(keys);
 }
 Ext.tabs.onRemoved.addListener(async (tabId) => {
-  const stored = await Ext.storage.local.get(null);
-  const keys = Object.keys(stored).filter((key) => key.startsWith(PREVIEW_KEY_PREFIX) && (stored[key]?._previewTabId === tabId || Date.now() - (stored[key]?._savedAt || 0) > 3600000));
-  if (keys.length) await Ext.storage.local.remove(keys);
+  const index = PREVIEW_TAB_PREFIX + tabId;
+  const token = (await Ext.storage.local.get(index))[index];
+  if (token) await Ext.storage.local.remove([index, PREVIEW_KEY_PREFIX + token]);
 });

@@ -41,6 +41,22 @@ async function runPage(dir, name, body, exercise) {
   return result;
 }
 
+// Match the structure of a live ChatGPT task card. The native button and
+// its text live in different boxes, so the whole row must remain clickable.
+function checklist(size) {
+  return `<div data-d-component="card">
+    <div data-d-component="row">Haftalık görevler <span>1/${size}</span></div>
+    <div data-d-component="box" data-d-clip="true" data-d-has-height><div></div></div>
+    ${Array.from({length: size}, (_, i) => `<div data-d-component="row">
+      <div data-orientation="left"><button type="button" role="checkbox" aria-checked="${!i}"
+        data-state="${i ? 'unchecked' : 'checked'}" data-d-component="checkbox"></button></div>
+      <div data-d-component="box"><svg></svg></div>
+      <div data-d-component="box"><strong>Gün ${i + 1}</strong><p>Örnek görev</p></div>
+    </div>`).join('<div data-d-component="divider"></div>')}
+    <button data-d-component="button">Yeni hafta için sıfırla</button>
+  </div>`;
+}
+
 const fixture = `<title>İş &amp; &lt;/title&gt; &lt;script&gt;Not markup&lt;/script&gt;</title>
   <main data-thread-find-target="conversation"><div data-turn-key="u1">
     <div data-accepted-prompt-id="u1">Original question</div>
@@ -58,6 +74,8 @@ const fixture = `<title>İş &amp; &lt;/title&gt; &lt;script&gt;Not markup&lt;/s
       <div role="tabpanel" id="b">Deadline</div>
       <details><summary>Notes</summary>Read these</details>
       <label><input type="checkbox">Review report</label>
+      <div data-dil-source-message-id="a1">${checklist(7)}${checklist(2)}</div>
+      <label>Seviye <input type="range" min="0" max="6" step="0.5" value="3"></label>
       <img alt="Example" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
       <pre><code class="language-js">const s = "&lt;/script&gt; &amp;";</code></pre>
       <form><textarea>Unsent draft</textarea></form>
@@ -72,7 +90,7 @@ async function createArchives() {
   const checkbox = document.querySelector('input');
   checkbox.checked = true;
   const { data, error } = await new Promise(resolve =>
-    window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt' }, {}, resolve));
+    window.listener({ action: 'EXTRACT_CHAT', siteId: 'chatgpt', includeApps: true }, {}, resolve));
   if (error) throw new Error(error);
   // Exercise the final exporter boundary as well as the initial extraction.
   data.messages[1].html += '<script>window.fromChat = true<\/script><span onclick="window.fromChat = true">Hello</span>';
@@ -93,6 +111,17 @@ async function exerciseArchives() {
     find('button[data-action="' + direction + '"]').click();
     slides.push(visible('[data-export-slide]'));
   }
+  const page = find('select[data-action=page]');
+  page.value = '3';
+  page.dispatchEvent(new Event('change'));
+  slides.push(visible('[data-export-slide]'));
+  const carousel = find('.carousel');
+  for (const [type, x] of [['pointerdown', 30], ['pointermove', 70], ['pointerup', 120]]) {
+    carousel.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 80, pointerId: 1 }));
+  }
+  slides.push(visible('[data-export-slide]'));
+  carousel.dispatchEvent(new KeyboardEvent('keydown', {key: 'Home'}));
+  slides.push(visible('[data-export-slide]'));
   const panels = '[data-export-panel]:not(details)';
   const tabs = [visible(panels)];
   find('[role=tab]').click();
@@ -102,13 +131,30 @@ async function exerciseArchives() {
   const initial = [details.open, checkbox.checked];
   details.querySelector('summary').click();
   checkbox.click();
+  const [weekly, other] = doc.querySelectorAll('[data-export-checklist]');
+  const values = () => [weekly.querySelector('[data-export-count]').textContent,
+    weekly.querySelector('progress').value, weekly.querySelector('progress').max,
+    weekly.querySelectorAll('input:checked').length, other.querySelector('[data-export-count]').textContent];
+  const counts = [values()];
+  weekly.querySelectorAll('strong')[1].click();
+  counts.push(values());
+  weekly.querySelector('input').click();
+  counts.push(values());
+  const reset = weekly.querySelector('button[data-export-reset]');
+  reset.click();
+  counts.push(values());
+  const range = find('input[type=range]');
+  const slider = [range.min, range.max, range.step, range.value];
+  range.value = '4.5';
+  range.dispatchEvent(new Event('input', { bubbles: true }));
+  slider.push(find('[data-export-control=range] output').textContent);
   find('[data-action=search]').click();
   const filter = find('input[type=search]');
   filter.value = 'third page';
   filter.dispatchEvent(new Event('input'));
   find('nav button:not([hidden])').click();
   return {
-    title: doc.title, slides, tabs, initial, changed: [details.open, checkbox.checked],
+    title: doc.title, counts, reset: reset.textContent, slider, slides, tabs, initial, changed: [details.open, checkbox.checked],
     search: visible('[data-export-slide]')[0],
     code: find('pre code').textContent, embedded: illustration.src.startsWith('data:image/'),
     roles: [doc, answers.contentDocument].map(page =>
@@ -138,9 +184,14 @@ test('saved interactive HTML reopens offline with working controls and original 
     assert.match(result.title, /İş & <\/title> <script>Not markup<\/script>/);
     assert.deepEqual(result.roles, [['user', 'assistant'], ['assistant']]);
     assert.deepEqual(result.slides.map(items => items.map(item => item.match(/\w+ page/)?.[0])),
-      [['Second page'], ['Third page'], ['Second page'], ['First page']]);
+      [['Second page'], ['Third page'], ['Second page'], ['First page'], ['Third page'], ['Second page'], ['First page']]);
     assert.deepEqual(result.tabs.map(items => items.map(item => item.match(/Budget|Deadline/)?.[0])),
       [['Deadline'], ['Budget']]);
+    assert.deepEqual(result.counts, [
+      ['1/7', 1, 7, 1, '1/2'], ['2/7', 2, 7, 2, '1/2'], ['1/7', 1, 7, 1, '1/2'], ['0/7', 0, 7, 0, '1/2'],
+    ]);
+    assert.equal(result.reset, 'Yeni hafta için sıfırla');
+    assert.deepEqual(result.slider, ['0', '6', '0.5', '3', '4.5']);
     assert.deepEqual(result.initial, [false, true]);
     assert.deepEqual(result.changed, [true, false]);
     assert.match(result.search, /Third page/);

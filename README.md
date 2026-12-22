@@ -2,7 +2,7 @@
 
 Bağımsız bir uzantıdır; OpenAI ile bağlantılı değildir, OpenAI tarafından geliştirilmez veya desteklenmez. “ChatGPT” adı desteklenen hizmeti belirtir; adın kullanılması için bir marka izni alındığı iddia edilmez.
 
-ChatGPT sohbetlerini PDF, Markdown, Word, HTML, etkileşimli HTML ve düz metin olarak dışa aktaran Chrome uzantısı. Yalnızca `chatgpt.com` ve `chat.openai.com` üzerinde çalışır.
+ChatGPT sohbetlerini PDF, Markdown, Word, etkileşimli HTML ve düz metin olarak dışa aktaran Chrome uzantısı. Yalnızca `chatgpt.com` ve `chat.openai.com` üzerinde çalışır.
 
 ## Kurulum
 
@@ -15,14 +15,17 @@ ChatGPT sohbetlerini PDF, Markdown, Word, HTML, etkileşimli HTML ve düz metin 
 
 Sohbeti açın, yanıtın tamamlanmasını bekleyin ve uzantıdan biçimi seçip dışa aktarın. Önizleme, mesaj filtresi, pano ve toplu dışa aktarma seçenekleri korunmuştur. Toplu aktarım, sayfada yüklenmiş sohbet bağlantılarına bağlıdır.
 
+Sağ tık menüsü ve uzantı penceresi beş biçimde de aynı aktarım işlevini kullanır. Tek HTML seçeneği **Etkileşimli HTML (.html)** biçimidir. Eski HTML tercihlerinin ikisi de otomatik olarak bu seçeneğe taşınır. Önceden indirilen dosyaları yeni kontrollerle kullanmak için sohbeti yeniden aktarın.
+
 Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle değişir. Türkçe ve İngilizce desteklenir; değişiklik için tarayıcıyı yeniden başlatmak gerekmez. 1.3.2 sürümü ayrıca kod renklendirmenin kaynak metne HTML parçaları eklemesine neden olan hatayı düzeltir.
 
 ### Etkileşimli HTML ve Canvas
 
 1. Sohbeti açın. Bir Canvas uygulamasını da kaydetmek istiyorsanız mümkünse güncel kaynak kodunu Canvas'ta açın.
 2. Uzantıdaki **Kaydetme biçimi** listesinden **Etkileşimli HTML (.html)** seçip **Aktar** düğmesine basın. Aynı biçim sağ tık menüsünden ve varsayılan biçim ayarından da seçilebilir.
-3. Önizlemede mesajları ve kontrolleri inceleyin. **Dışa aktar** ile `sohbet.interactive.html` dosyasını kaydedin. Tarayıcıda çift tıklayarak açılabilen bu dosya için uzantı veya ChatGPT oturumu gerekmez.
-4. Dosyada slaytlar arasında oklarla veya kaydırarak gezinin, sekmeleri değiştirin, görevleri işaretleyin, kodu kopyalayın ve görselleri büyütün. Arama simgesi, kapalı bölümler dahil mesajlarda arama yapar. Ay simgesiyle temayı değiştirebilirsiniz.
+3. Önizlemede mesajları ve kontrolleri inceleyin. **Dışa aktar** ile `sohbet.html` dosyasını kaydedin. Tarayıcıda çift tıklayarak açılabilen bu dosya için uzantı veya ChatGPT oturumu gerekmez.
+4. Slaytları oklarla, sürükleyerek, dokunarak veya doğrudan sayfa seçerek değiştirin. Sekmeler, sayısal sürgüler, kod kopyalama ve görsel büyütme de dosya içinde çalışır.
+5. Görevi kutusuna veya satırına tıklayarak işaretleyin. Görev kartının sayacı ve ilerleme çubuğu güncellenir. Karttaki sıfırlama düğmesi yalnızca o kartın seçimlerini temizler. Arama simgesi, kapalı bölümler dahil mesajlarda arama yapar. Ay simgesiyle temayı değiştirebilirsiniz.
 
 **Uygulamalar** için kaydedilmiş dosyada **Kod** ile kaynağı inceleyip yalnızca güvendiğiniz örneklerde **Çalıştır** düğmesini kullanın. Uygulama dosya açılırken veya uzantının önizlemesinde çalışmaz. Her çalıştırma ayrı bir tarayıcı çerçevesinde başlar. **Yeniden başlat** uygulamayı sıfırlar. Sohbet ve görev değişiklikleri yalnızca açık kopyada kalır. Orijinal sohbet, hatırlatıcılar ve dış hizmetler değiştirilmez.
 
@@ -31,9 +34,9 @@ Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etki
 ## Aktarım davranışı
 
 - ChatGPT'nin yeni sohbet düzeninde aynı bölümde görünen soru ve yanıt ayrı mesajlar olarak okunur. Gizli alternatif yanıtlar aktarılmaz.
-- İlk mesaj göründüğünde uzantı sohbetin kaydırma alanını belirler ve önce sona, ardından başa doğru ilerler. Ekrandan kaldırılan mesajlar kimlikleriyle bellekte tutulur. Sayfadaki durum kutusu ve uzantı penceresi aktarım aşamasını ve toplanan mesaj sayısını gösterir.
-- Sayfadan henüz mesaj okunamıyorsa uzantı açık sohbetin oturum verisini bir kez kontrol eder. Yalnızca aktif dalın tamamı doğrulanabiliyorsa bu veriden aktarım yapılır. Bu sırada sayfada mesajlar görünürse kaydırarak toplama ve sıralama kontrolleri uygulanır. Paylaşılan sohbetlerde yalnızca sayfa içeriği kullanılır.
-- Sohbetin başında yükleme durulana kadar PDF üretimine geçilmez. Mesaj sıralarında boşluk görülürse veya mesaj okuma 45 saniye ilerlemezse uzantı hata gösterir. Tüm mesajlar okunduktan sonra yalnızca ek bilgisi sorgusu takılırsa 45 saniyenin sonunda sayfadan alınan içerikle devam edilir.
+- Uzantı ekrandaki mesajları okurken açık sohbetin bilgilerini de ister. Kimlikler ve sıra etkin sohbet dalıyla birebir eşleşirse sayfayı kaydırmadan devam eder. Diğer durumlarda kaydırma alanını iki yönde kontrol eder. Ekrandan kaldırılan mesajlar kimlikleriyle saklanır. Yalnızca yeni ve değişen mesajlar yeniden işlenir.
+- Sayfa yeni açılıyorsa önce etkileşimli yanıtların görünmesi beklenir. Sayfadan mesaj okunamazsa doğrulanabilen etkin dal yedek olarak kullanılabilir. Paylaşılan sohbetlerde yalnızca sayfa içeriği kullanılır.
+- Sırada boşluk varsa veya mesaj okuma 45 saniye ilerlemezse uzantı hata gösterir. Mesajlar doğrulandıktan sonra ek bilgiler için en fazla 5 saniye daha beklenir. Süre dolarsa o ana kadar alınmış metin, zaman bilgisi ve görseller kullanılır.
 - Uzun kullanıcı mesajlarındaki göster/gizle kontrolleri içerikten çıkarılır; satır sonları korunur.
 - Mesajın yanındaki yüklenmiş/üretilmiş görseller, canvas ve görsel önizlemeler aktarım kapsamına alınır. Görseller mümkün olduğunda dosyaya gömülür.
 - ChatGPT’nin oturum içi sohbet verisi erişilebilirse tam kullanıcı metni, ekler ve ekranda bulunmayan mesajlar aktif sohbet dalından tamamlanır. Eşleştirme mesaj kimliği üzerinden yapılır; alternatif yanıt dalları birleştirilmez.
@@ -42,10 +45,10 @@ Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etki
 
 ### Etkileşimli yanıtlar
 
-- Kaydırmalı yanıtlarda her slayt, görselleriyle birlikte sıralı ve numaralı bir bölüm olarak görünür. PDF sayfasına sığan bölümler mümkün olduğunca bölünmeden yerleştirilir.
-- Sekmeler ve açılır bölümler başlıklarıyla birlikte açılmış halde aktarılır. İçerik yalnızca gezinirken yükleniyorsa uzantı tanıdığı gezinme kontrollerini kullanır ve başlangıçtaki seçime geri döner.
+- PDF’de kaydırmalı yanıtların her slaytı, görselleriyle birlikte sıralı ve numaralı bir bölüm olarak görünür. PDF sayfasına sığan bölümler mümkün olduğunca bölünmeden yerleştirilir.
+- PDF’de sekmeler ve açılır bölümler başlıklarıyla birlikte açılmış halde aktarılır. İçerik yalnızca gezinirken yükleniyorsa uzantı tanıdığı gezinme kontrollerini kullanır ve başlangıçtaki seçime geri döner.
 - Görevler ve seçimler aktarım anındaki durumlarıyla gösterilir. `[x]` işaretli, `[ ]` işaretsiz, `[-]` kısmen işaretli anlamına gelir. İlerleme değerleri ve görev düğmelerinin metinleri korunur. Aktarım görevleri çalıştırmaz veya işaretlemez.
-- PDF ve klasik HTML gibi statik biçimler tüm bölümleri açık gösterir. Etkileşimli HTML, etkin slayt ve sekme ile seçimlerin başlangıç durumunu korur. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
+- PDF ve diğer statik biçimler tüm bölümleri açık gösterir. Etkileşimli HTML, etkin slayt ve sekme ile seçimlerin başlangıç durumunu korur. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
 
 ## Sınırlar
 
@@ -62,6 +65,8 @@ Yayın paketleri ve kısa mağaza adımları: [PUBLISHING.md](PUBLISHING.md). Pa
 Geliştirici kontrolleri: `npm run check`, `npm test`, `npm audit`, `npm run build`. Firefox 140+ masaüstü için ayrı manifest üretilir; bu ortamda Firefox gerçek tarayıcı testi yapılamamıştır.
 
 ## Doğrulama
+
+`npm run benchmark` komutu Chrome’da 100 ve 200 mesajlık yerel sohbetleri iki şekilde sınar. İlkinde bütün mesajlar hazırdır. İkincisinde mesajlar kaydırma sırasında eklenir ve ekrandan kaldırılır. Her denemede okuma, önizleme ve HTML dosyası oluşturmanın toplam süresi 30 saniyeyi aşarsa kontrol başarısız olur. Sonra dosya açılır, sıra, içerik ve denetimler doğrulanır. Ağ üzerinden ek indirme, PDF çizimi ve kayıt penceresinde geçen süre ölçüme dahil değildir.
 
 Etkileşimli HTML testleri yerel örneklerden oluşturulan dosyayı Chrome'da yeniden açar. İlk seçimlerin korunması, mesaj filtresi, kod ve başlık kaçışları, gömülü resimler, HTML ve React sayaçları, Tailwind stilleri ve uygulamanın sohbet belgesinden yalıtılması kontrol edilir.
 

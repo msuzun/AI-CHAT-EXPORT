@@ -1,13 +1,34 @@
 (function () {
   if (globalThis.__chatgptExportLoaded) return;
   globalThis.__chatgptExportLoaded = true;
-  let collectingHistory = false;
+  // Each export has an independent lifetime and shares in-flight media reads.
+  const mediaBySignal = new WeakMap();
+  async function mapLimit(items, limit, read) {
+    const output = new Array(items.length);
+    let next = 0;
+    async function worker() {
+      while (next < items.length) {
+        const i = next++;
+        output[i] = await read(items[i], i);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(items.length, limit) }, worker));
+    return output;
+  }
+
   const historyNodeIds = new WeakMap();
   let historyNodeSequence = 0;
-  async function imageToBase64(url) {
+  function imageToBase64(url, signal) {
     if (!url || url.startsWith('data:')) return url;
+    if (!mediaBySignal.has(signal)) mediaBySignal.set(signal, new Map());
+    const cache = mediaBySignal.get(signal);
+    if (!cache.has(url)) cache.set(url, fetchImage(url, signal));
+    return cache.get(url);
+  }
+
+  async function fetchImage(url, signal) {
     try {
-      const res = await fetch(url, { mode: 'cors', credentials: 'include', signal: AbortSignal.timeout(12000) });
+      const res = await fetch(url, { mode: 'cors', credentials: 'include', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       if (!blob.type.startsWith('image/')) throw new Error('Gorsel olmayan medya');
@@ -18,6 +39,7 @@
         r.readAsDataURL(blob);
       });
     } catch {
+      if (signal.aborted) return '';
       try {
         const response = await Ext.runtime.sendMessage({ action: 'FETCH_MEDIA_DATA_URL', url });
         if (response?.ok && response.dataUrl?.startsWith('data:image/')) return response.dataUrl;
@@ -26,7 +48,7 @@
     }
   }
 
-  async function imageElementToBase64(img) {
+  async function imageElementToBase64(img, signal) {
     if (!img) return '';
     const srcset = img.getAttribute('srcset') || img.closest('picture')?.querySelector('source[srcset]')?.getAttribute('srcset') || '';
     const srcsetCandidate = srcset.split(',').map((part) => part.trim().split(/\s+/)[0]).filter(Boolean).pop() || '';
@@ -43,7 +65,7 @@
     // Prefer an embedded source over a screenshot of the displayed thumbnail.
     const original = img.getAttribute('data-original') || img.getAttribute('data-src') || src;
     try {
-      const dataUrl = await imageToBase64(original);
+      const dataUrl = await imageToBase64(original, signal);
       if (dataUrl?.startsWith('data:image/')) return dataUrl;
     } catch (_) {}
 
@@ -74,7 +96,7 @@
 
     if (src === original) return '';
     try {
-      const base64 = await imageToBase64(src);
+      const base64 = await imageToBase64(src, signal);
       if (base64 && base64.startsWith('data:image/')) return await normalizeImageDataUrl(base64);
     } catch (_) {}
 
@@ -158,74 +180,8 @@
     return span;
   }
 
-  async function hydrateLazyMedia(root) {
-    const media = Array.from(root.querySelectorAll('img,picture,canvas,video'));
-    if (!media.length) return;
-    if (collectingHistory) {
-      // History controls scrolling. Media must not move the viewport underneath
-      // the collector and unmount turns before their content is captured.
-      root.querySelectorAll('img').forEach((img) => { img.loading = 'eager'; });
-      return;
-    }
-    const scrollingElement = document.scrollingElement;
-    const savedWindow = { x: window.scrollX, y: window.scrollY };
-    const savedScrollers = new Map();
-    media.forEach((element) => {
-      let parent = element.parentElement;
-      while (parent && parent !== document.body) {
-        if (parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth) {
-          if (!savedScrollers.has(parent)) savedScrollers.set(parent, { left: parent.scrollLeft, top: parent.scrollTop });
-        }
-        parent = parent.parentElement;
-      }
-    });
-    if (scrollingElement) savedScrollers.set(scrollingElement, { left: scrollingElement.scrollLeft, top: scrollingElement.scrollTop });
-
-    try {
-      for (const element of media) {
-        const image = element.tagName === 'PICTURE' ? element.querySelector('img') : element.tagName === 'IMG' ? element : null;
-        if (image) image.loading = 'eager';
-        try { element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (_) {}
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        if (image && (!image.complete || !image.naturalWidth)) {
-          await new Promise((resolve) => {
-            let done = false;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              resolve();
-            };
-            image.addEventListener('load', finish, { once: true });
-            image.addEventListener('error', finish, { once: true });
-            setTimeout(finish, 1200);
-          });
-        } else {
-          await new Promise((resolve) => setTimeout(resolve, 80));
-        }
-      }
-    } finally {
-      savedScrollers.forEach((position, element) => {
-        element.scrollLeft = position.left;
-        element.scrollTop = position.top;
-      });
-      window.scrollTo(savedWindow.x, savedWindow.y);
-    }
-  }
-
-  function hasMeaningfulNodeContent(node) {
-    if (!node) return false;
-    const clone = node.cloneNode(true);
-    clone.querySelectorAll?.('button, nav, form, script, style, svg, [aria-hidden="true"]').forEach((el) => el.remove());
-    const plain = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-    const roleOnly = /^(kullanici|asistan|assistant|user|you|chatgpt)$/i.test(plain);
-    if (plain && !roleOnly) return true;
-    return !!clone.querySelector?.('img, picture, video, canvas, math, table, pre, code, blockquote, ul, ol, li');
-  }
-
-  function hasMeaningfulHtmlContent(html) {
-    const div = document.createElement('div');
-    div.replaceChildren(DOMPurify.sanitize(html || '', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-    return hasMeaningfulNodeContent(div);
+  function meaningful(node) {
+    return !!node.textContent.trim() || !!node.querySelector('img, picture, video, canvas, math, table, [data-export-interactive]');
   }
 
   function sanitizeExtractedHtml(html) {
@@ -285,7 +241,7 @@
         }
       }
     });
-    return div.innerHTML;
+    return meaningful(div) ? div.innerHTML : '';
   }
 
   const authorSelector = '[data-message-author-role="user"], [data-message-author-role="assistant"]';
@@ -369,15 +325,6 @@
     return blocks;
   }
 
-  function pickFirstMeaningful(root, selectors) {
-    if (!root) return null;
-    for (const sel of selectors) {
-      const el = root.querySelector?.(sel);
-      if (el && hasMeaningfulNodeContent(el)) return el;
-    }
-    return null;
-  }
-
   function blobToDataUrl(blob, fallbackType) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -413,7 +360,7 @@
 
   async function fetchChatGptAsset(assetPointer, mimeType, signal) {
     const rawPointer = String(assetPointer?.url || assetPointer || '').trim();
-    if (/^https?:\/\//i.test(rawPointer)) return await imageToBase64(rawPointer);
+    if (/^https?:\/\//i.test(rawPointer)) return await imageToBase64(rawPointer, signal);
     const fileId = rawPointer.replace(/^(?:file-service|sediment):\/\//, '').trim();
     if (!fileId || !/^file-[a-z0-9_-]+$/i.test(fileId)) return '';
     const endpoints = [
@@ -429,7 +376,7 @@
           const payload = await response.json();
           const downloadUrl = payload.download_url || payload.url || payload.signed_url;
           if (downloadUrl) {
-            const dataUrl = await imageToBase64(downloadUrl);
+            const dataUrl = await imageToBase64(downloadUrl, signal);
             if (dataUrl) return dataUrl;
           }
           continue;
@@ -457,7 +404,7 @@
     return nodeId === null ? path.reverse() : [];
   }
 
-  async function extractChatGptApiMedia(conversationId, signal, canvas) {
+  async function extractChatGptApiMedia(conversationId, signal, canvas, onMessages) {
     if (!conversationId) return [];
     try {
       const response = await chatGptFetch(`/backend-api/conversation/${encodeURIComponent(conversationId)}`, signal);
@@ -476,43 +423,52 @@
         }
         canvas.history = ChatGPTCanvasHistory.read(path).map(({ id, ...app }) => ({ app, promptId: prompts.get(id) }));
       }
-      const result = [];
-      for (const message of path) {
-        signal.throwIfAborted();
-        const role = message?.author?.role;
-        if (!['user', 'assistant', 'tool'].includes(role) || message.metadata?.is_visually_hidden_from_conversation) continue;
-        if (role === 'assistant' && (message.recipient && message.recipient !== 'all' || message.channel === 'analysis')) continue;
-        if (message.status === 'in_progress') return [];
+      const visible = path.filter(message => {
+        const role = message.author?.role;
+        if (!['user', 'assistant', 'tool'].includes(role) || message.metadata?.is_visually_hidden_from_conversation) return false;
+        return role !== 'assistant' || ((!message.recipient || message.recipient === 'all') && message.channel !== 'analysis');
+      });
+      if (visible.some(message => message.status === 'in_progress')) return [];
+      // Publish IDs, text, timestamps and attachment labels before downloading
+      // any bytes. A single slow image must not hide the rest of the conversation.
+      const downloads = [];
+      const messages = visible.map(message => {
+        const role = message.author.role;
         const media = [];
-        const parts = Array.isArray(message?.content?.parts) ? message.content.parts : [];
+        const parts = Array.isArray(message.content?.parts) ? message.content.parts : [];
+        const addImage = (pointer, mimeType, name) => {
+          const item = { type: 'attachment', name, mimeType, imageFallback: true };
+          media.push(item);
+          downloads.push({ pointer, item });
+        };
         for (const part of parts) {
           if (!part || typeof part !== 'object') continue;
-          if (part.content_type === 'image_asset_pointer' || part.asset_pointer || part.image_url || part.url) {
-            const pointer = part.asset_pointer || part.image_url || part.url;
-            const dataUrl = await fetchChatGptAsset(pointer, part.mime_type || 'image/png', signal);
-            if (dataUrl) media.push({ type: 'image', dataUrl, name: part.name || 'ChatGPT gorseli' });
-          }
+          const pointer = part.asset_pointer || part.image_url || part.url;
+          if (pointer) addImage(pointer, part.mime_type || 'image/png', part.name || 'ChatGPT görseli');
         }
-        const attachments = Array.isArray(message?.metadata?.attachments) ? message.metadata.attachments : [];
+        const attachments = Array.isArray(message.metadata?.attachments) ? message.metadata.attachments : [];
         for (const attachment of attachments) {
           const name = attachment.name || attachment.file_name || 'Ek';
           const mimeType = attachment.mime_type || attachment.content_type || '';
-          const pointer = attachment.id || attachment.file_id || attachment.asset_pointer || '';
-          if (mimeType.startsWith('image/') && pointer) {
-            const dataUrl = await fetchChatGptAsset(pointer, mimeType, signal);
-            if (dataUrl) {
-              media.push({ type: 'image', dataUrl, name });
-              continue;
-            }
-          }
-          media.push({ type: 'attachment', name, mimeType });
+          const pointer = attachment.id || attachment.file_id || attachment.asset_pointer;
+          if (mimeType.startsWith('image/') && pointer) addImage(pointer, mimeType, name);
+          else media.push({ type: 'attachment', name, mimeType });
         }
-        const text = parts.filter((part) => typeof part === 'string').join('\n');
-        if (role === 'tool' && !media.length) continue;
-        result.push({ id: message.id || '', role: role === 'tool' ? 'assistant' : role, text: role === 'tool' ? '' : text, media,
-          timestamp: message.create_time ? new Date(message.create_time * 1000).toISOString() : null });
-      }
-      return result;
+        if (role === 'tool' && !media.length) return null;
+        const text = parts.filter(part => typeof part === 'string').join('\n');
+        return { id: message.id || '', role: role === 'tool' ? 'assistant' : role, text: role === 'tool' ? '' : text, media,
+          timestamp: message.create_time ? new Date(message.create_time * 1000).toISOString() : null };
+      }).filter(Boolean);
+      onMessages(messages);
+      const assets = new Map();
+      await mapLimit(downloads, 4, async ({ pointer, item }) => {
+        signal.throwIfAborted();
+        const key = pointer.url || pointer;
+        if (!assets.has(key)) assets.set(key, fetchChatGptAsset(pointer, item.mimeType, signal));
+        const dataUrl = await assets.get(key);
+        if (dataUrl) Object.assign(item, { type: 'image', dataUrl });
+      });
+      return messages;
     } catch (_) {
       return [];
     }
@@ -520,21 +476,35 @@
 
   function mergeChatGptApiMedia(messages, apiMessages) {
     if (!apiMessages.length) return messages;
+    const byId = new Map(messages.filter(m => m.id).map(m => [m.id, m]));
     const used = new Set();
-    // Match identity, never position: virtualized DOM may contain only the last turns.
-    const merged = apiMessages.map((apiMessage) => {
-      let message = messages.find((m) => m.id && m.id === apiMessage.id && !used.has(m));
-      if (!message && apiMessage.text) {
-        const candidates = messages.filter((m) => {
-          if (m.role !== apiMessage.role || used.has(m)) return false;
-          const probe = document.createElement('div'); probe.replaceChildren(DOMPurify.sanitize(m.html, { RETURN_DOM_FRAGMENT: true }));
-          const text = probe.textContent.trim();
-          return m._visibleText === apiMessage.text.trim() ||
-            text && (text === apiMessage.text.trim() || text.length > 40 && apiMessage.text.startsWith(text));
-        });
-        if (candidates.length === 1) message = candidates[0];
+    const matches = new Map();
+    // Build the text index lazily, only when a page omits message IDs. A
+    // repeated sentence is not sufficient evidence of message identity.
+    let byText;
+    function lookup(api) {
+      if (!byText) {
+        byText = new Map();
+        for (const m of messages) {
+          const text = m._visibleText || DOMPurify.sanitize(m.html, { RETURN_DOM_FRAGMENT: true }).textContent.trim();
+          if (!text) continue;
+          const key = m.role + ':' + text;
+          byText.set(key, byText.has(key) ? null : m);
+        }
       }
-      if (message) used.add(message);
+      return byText.get(api.role + ':' + api.text.trim());
+    }
+    const merged = apiMessages.map((apiMessage) => {
+      let message = byId.get(apiMessage.id);
+      if (!message && apiMessage.text) message = lookup(apiMessage);
+      if (message && (used.has(message) || message.role !== apiMessage.role)) message = null;
+      if (message) {
+        used.add(message);
+        matches.set(message, apiMessage);
+        message = { ...message, timestamp: message.timestamp || apiMessage.timestamp };
+        if (!apiMessage.media.length && (message.role === 'assistant' || !apiMessage.text ||
+            message._visibleText === apiMessage.text.trim())) return message;
+      }
       message = message || { id: apiMessage.id, role: apiMessage.role, html: '', timestamp: apiMessage.timestamp };
       const holder = document.createElement('div');
       holder.replaceChildren(DOMPurify.sanitize(message.html || '', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
@@ -545,6 +515,7 @@
         const text = document.createElement('div');
         text.setAttribute('data-export-whitespace', 'true');
         text.textContent = apiMessage.text;
+        if (apiMessage.role === 'assistant') ChatGPTTasks.markText(text);
         holder.append(text, ...media);
       }
       const apiImages = apiMessage.media.filter((media) => media.type === 'image');
@@ -563,7 +534,7 @@
           image.alt = media.name;
           image.setAttribute('data-export-chatgpt-asset', 'true');
           mediaBlock.appendChild(image);
-        } else if (media.name && !holder.textContent.includes(media.name)) {
+        } else if (media.name && !(media.imageFallback && seenImages.size) && !holder.textContent.includes(media.name)) {
           const attachment = document.createElement('span');
           attachment.setAttribute('data-export-attachment', 'true');
           attachment.textContent = `📎 ${media.name}${media.mimeType ? ` (${media.mimeType})` : ''}`;
@@ -571,52 +542,56 @@
         }
       });
       if (mediaBlock.childNodes.length) holder.appendChild(mediaBlock);
-      return { ...message, html: holder.innerHTML };
-    }).filter((message) => message.apps?.length || hasMeaningfulHtmlContent(message.html));
-    // Retain visible content not represented by the optional backend response.
-    if (messages.some((message) => !used.has(message))) {
-      const byId = new Map(merged.filter((m) => m.id).map((m) => [m.id, m]));
-      if (!used.size) return messages;
-      // Insert unmatched DOM turns after their nearest matched predecessor.
-      let cursor = -1;
-      for (const message of messages) {
-        const match = byId.get(message.id);
-        if (match) cursor = merged.indexOf(match);
-        else if (!used.has(message)) merged.splice(++cursor, 0, message);
+      return message.apps?.length || meaningful(holder) ? { ...message, html: holder.innerHTML } : null;
+    });
+    if (!used.size && messages.length) return messages;
+    // Merge unmatched DOM-only turns next to their last matched neighbour.
+    const after = new Map();
+    let previous;
+    for (const message of messages) {
+      if (matches.has(message)) previous = matches.get(message);
+      else {
+        if (!after.has(previous)) after.set(previous, []);
+        after.get(previous).push(message);
       }
     }
-    return merged;
+    const output = after.get(undefined) || [];
+    merged.forEach((message, i) => {
+      if (message) output.push(message);
+      if (after.has(apiMessages[i])) output.push(...after.get(apiMessages[i]));
+    });
+    return output;
   }
 
+  const backgrounds = '[style*="background" i],[role="img"],[class*="bg-"],[class*="image" i],[data-bg]';
+  const mediaSelector = 'img,canvas,picture,video,svg,' + backgrounds;
   async function cloneWithBase64Images(node, signal, onProgress, groups = { count: 0 }) {
     signal.throwIfAborted();
     // A single reply can contain many lazy panels and images. Give each new
     // panel or media request its own inactivity window.
     onProgress();
-    await hydrateLazyMedia(node);
+    node.querySelectorAll('img[loading="lazy"]').forEach(img => { img.loading = 'eager'; });
     const clone = node.cloneNode(true);
-    const sourceElements = Array.from(node.querySelectorAll('*'));
-    const cloneElements = Array.from(clone.querySelectorAll('*'));
     const copies = new Map();
-    if (node.querySelector(ChatGPTInteractive.selector)) {
+    if (ChatGPTInteractive.hasWidgets(node)) {
+      const cloneElements = clone.querySelectorAll('*');
       copies.set(node, clone);
-      sourceElements.forEach((source, index) => copies.set(source, cloneElements[index]));
+      node.querySelectorAll('*').forEach((source, index) => copies.set(source, cloneElements[index]));
     }
+    const sourceElements = node.querySelectorAll(backgrounds);
+    const cloneElements = clone.querySelectorAll(backgrounds);
     function replaceMedia(source, element, replacement) {
       element.replaceWith(replacement);
       if (copies.size) copies.set(source, replacement);
     }
     const sourceImgs = Array.from(node.querySelectorAll('img'));
     const cloneImgs = Array.from(clone.querySelectorAll('img'));
-    const count = Math.min(sourceImgs.length, cloneImgs.length);
-
-    for (let i = 0; i < count; i++) {
+    await mapLimit(sourceImgs, 4, async (srcImg, i) => {
       signal.throwIfAborted();
       onProgress();
-      const srcImg = sourceImgs[i];
       const cloneImg = cloneImgs[i];
       try {
-        const base64 = await imageElementToBase64(srcImg);
+        const base64 = await imageElementToBase64(srcImg, signal);
         if (base64) {
           cloneImg.setAttribute('src', base64);
           cloneImg.removeAttribute('srcset');
@@ -630,7 +605,7 @@
       } catch (_) {
         replaceMedia(srcImg, cloneImg, makeMediaPlaceholder(srcImg, 'Gorsel'));
       }
-    }
+    });
 
     const sourceCanvases = Array.from(node.querySelectorAll('canvas'));
     const cloneCanvases = Array.from(clone.querySelectorAll('canvas'));
@@ -672,7 +647,7 @@
       if (!rect || rect.width < 80 || rect.height < 80) continue;
       try {
         onProgress();
-        const dataUrl = await imageToBase64(match[1]);
+        const dataUrl = await imageToBase64(match[1], signal);
         if (!dataUrl) continue;
         const image = document.createElement('img');
         image.src = dataUrl;
@@ -691,24 +666,6 @@
       await ChatGPTInteractive.flatten(node, copies, capture, () => ++groups.count);
     }
     return clone;
-  }
-
-  function esc(s) {
-    const d = document.createElement('div');
-    d.textContent = s || '';
-    return d.innerHTML;
-  }
-
-  async function serializeWithImages(node, signal, onProgress) {
-    const clone = await cloneWithBase64Images(node, signal, onProgress);
-    const wrapper = document.createElement('div');
-    wrapper.appendChild(clone);
-    let html = wrapper.innerHTML;
-    if (!html || html.trim().length < 10) {
-      const text = node.textContent || '';
-      if (text.trim()) html = '<p style="white-space:pre-wrap">' + esc(text.trim()) + '</p>';
-    }
-    return html;
   }
 
   function normalizeTimestamp(value) {
@@ -750,27 +707,58 @@
     return null;
   }
 
-  async function expandUserMessages() {
-    const expanded = [];
-    for (const button of document.querySelectorAll(':is(' + userSelector + ') :is(button, [role="button"])')) {
-      if (button.closest('[data-transcript-hidden="true"], [hidden], [inert], [aria-hidden="true"]')) continue;
-      const label = (button.textContent || button.getAttribute('aria-label') || '').trim();
-      if (/^(show more|read more|daha fazla göster|daha fazlasını göster|devamını göster|devamını oku)$/iu.test(label)) {
-        button.click(); expanded.push(button);
-      }
+  // The same DOM nodes can appear in many consecutive scroll windows.
+  // Invalidate only changed turns. Never serialize the whole thread just to
+  // decide whether it changed, or reuse a recycled node after its ID changes.
+  function createReader(signal, includeApps) {
+    const cache = new WeakMap();
+    const expanded = new Set();
+    let previous;
+    let revision = 0;
+    let widgetQueue = Promise.resolve();
+    function invalidate(node) {
+      const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (!element || element.closest('[data-chat-export-status]')) return;
+      previous = null;
+      revision++;
+      for (let el = element; el; el = el.parentElement) cache.delete(el);
     }
-    if (expanded.length) await new Promise((resolve) => setTimeout(resolve, 250));
-    return () => expanded.forEach((button) => {
-      if (button.isConnected && /^(show less|read less|daha az göster)$/iu.test(button.textContent.trim())) button.click();
+    const observer = new MutationObserver(changes => {
+      for (const change of changes) invalidate(change.target);
     });
-  }
+    observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['data-message-id', 'data-turn-key', 'data-turn-id', 'data-accepted-prompt-id', 'data-response-body',
+        'data-state', 'aria-selected', 'aria-checked', 'aria-valuenow', 'aria-expanded', 'aria-hidden',
+        'hidden', 'inert', 'data-transcript-hidden', 'src', 'srcset', 'checked', 'value'],
+    });
+    const onInput = event => invalidate(event.target);
+    document.addEventListener('input', onInput, true);
+    document.addEventListener('change', onInput, true);
 
-  async function extractChatGPT(cache, report, signal, includeApps) {
-    const messages = [];
-    const blocks = getMessageBlocks();
-    for (const [i, item] of blocks.entries()) {
+    async function expand(blocks) {
+      const before = expanded.size;
+      for (const { block, role, extractionRoot } of blocks) {
+        if (cache.has(extractionRoot) || role === 'assistant' || !(role === 'user' || block.matches(userSelector) || block.querySelector(userSelector))) continue;
+        for (const button of extractionRoot.querySelectorAll('button,[role="button"]')) {
+          if (expanded.has(button) || button.closest('[data-transcript-hidden="true"],[hidden],[inert],[aria-hidden="true"]')) continue;
+          const label = (button.textContent || button.getAttribute('aria-label') || '').trim();
+          if (/^(show more|read more|daha fazla göster|daha fazlasını göster|devamını göster|devamını oku)$/iu.test(label)) {
+            expanded.add(button);
+            button.click();
+          }
+        }
+      }
+      if (before === expanded.size) return blocks;
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return getMessageBlocks();
+    }
+
+    async function read(item, notify) {
       signal.throwIfAborted();
       const { block, extractionRoot, turn } = item;
+      const cached = cache.get(extractionRoot);
+      if (cached && cached.id === item.id && cached.block === block) return cached.message;
       const explicitRole = item.role || block.getAttribute('data-message-author-role') || block.getAttribute('data-turn') || block.getAttribute('data-role');
       const role = ['user', 'assistant'].includes(explicitRole) ? explicitRole :
         block.matches(userSelector) || block.querySelector(userSelector + ', [class*="user"]') ? 'user' : 'assistant';
@@ -780,54 +768,55 @@
       const turnNumber = turnName.match(/^conversation-turn-(\d+)$/);
       const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id') || block.closest('[data-turn-key]')?.getAttribute('data-turn-key');
       if (!historyNodeIds.has(block)) historyNodeIds.set(block, `node-${++historyNodeSequence}`);
-      const historyKey = id ? `message:${id}` : turnId && extractionRoot === turn ? `turn:${turnId}:${role}` : historyNodeIds.get(block);
-      const signature = extractionRoot.outerHTML + ChatGPTTasks.signature(extractionRoot);
-      if (cache.get(historyKey)?.signature === signature) {
-        messages.push(cache.get(historyKey).message);
-        continue;
-      }
-      const content = pickFirstMeaningful(block, [
-        '[data-message-content]',
-        '[data-testid="user-message"]',
-        '[data-testid*="conversation-turn-content"]',
-        '[data-markdown-text-style]',
-        '[class*="markdown"]',
-        '[class*="prose"]',
-        '.whitespace-pre-wrap',
-        '[class*="text"]',
-      ]);
-      const interactive = extractionRoot.querySelector(ChatGPTInteractive.selector);
+      const key = id ? `message:${id}` : turnId && extractionRoot === turn ? `turn:${turnId}:${role}` : historyNodeIds.get(block);
+      const interactive = ChatGPTInteractive.hasWidgets(extractionRoot);
       const apps = includeApps && role === 'assistant' ? ChatGPTAppCapture.within(extractionRoot) : [];
-      if (apps.length || content || interactive || hasMeaningfulNodeContent(block) || extractionRoot.querySelector('img,canvas,picture,video')) {
-        // ChatGPT keeps uploaded-file cards, generated images and the text in
-        // sibling nodes under the same author block. Serializing only the first
-        // markdown/text child permanently drops those siblings.
-        const visibleText = interactive && !id ? block.innerText?.trim() : undefined;
-        const rawHtml = await serializeWithImages(extractionRoot, signal, () => report(i + 1, blocks.length));
-        signal.throwIfAborted();
-        const html = sanitizeExtractedHtml(rawHtml);
-        if (apps.length || hasMeaningfulHtmlContent(html)) {
-          const message = {
-            id,
-            ...(apps.length ? { apps } : {}),
-            _historyKey: historyKey,
-            _visibleText: visibleText,
-            _turnIndex: turnNumber ? Number(turnNumber[1]) : null,
-            role,
-            html,
-            timestamp: extractTimestampFromElement(block) || extractTimestampFromElement(content),
-          };
-          messages.push(message);
-          // Switching a widget back can update harmless accessibility attributes.
-          const restored = interactive ? extractionRoot.outerHTML + ChatGPTTasks.signature(extractionRoot) : signature;
-          cache.set(historyKey, { signature: restored, message });
-        }
+      const visibleText = role === 'user' || !id ? block.textContent.trim() : undefined;
+      let source = extractionRoot;
+      if (interactive) {
+        // Only one widget may temporarily switch its mounted panel at a time.
+        widgetQueue = widgetQueue.then(() => cloneWithBase64Images(extractionRoot, signal, notify));
+        source = await widgetQueue;
+      } else if (extractionRoot.querySelector(mediaSelector)) {
+        source = await cloneWithBase64Images(extractionRoot, signal, notify);
       }
+      signal.throwIfAborted();
+      const html = sanitizeExtractedHtml(source.outerHTML);
+      if (!html && !apps.length) return null;
+      const message = {
+        id, role, html, timestamp: extractTimestampFromElement(block),
+        ...(apps.length ? { apps } : {}),
+        _historyKey: key, _visibleText: visibleText,
+        _turnIndex: turnNumber ? Number(turnNumber[1]) : null,
+      };
+      cache.set(extractionRoot, { id: item.id, block, message });
+      return message;
     }
 
-    const title = document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
-      document.querySelector('[class*="ConversationTitle"]')?.textContent || 'ChatGPT Conversation';
-    return { title, messages, anchor: blocks[0]?.extractionRoot };
+    async function snapshot(report) {
+      if (previous?.anchor?.isConnected && previous.tail.isConnected) return previous;
+      const startedAt = revision;
+      const blocks = await expand(getMessageBlocks());
+      const messages = await mapLimit(blocks, 6, (item, i) => read(item, () => report(i + 1, blocks.length)));
+      const title = document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
+        document.querySelector('[class*="ConversationTitle"]')?.textContent || 'ChatGPT Conversation';
+      const batch = { title, messages: messages.filter(Boolean), anchor: blocks[0]?.extractionRoot, tail: blocks.at(-1)?.extractionRoot };
+      // An image or a lazy panel can take long enough for siblings to mount.
+      // Re-enumerate the next window even when its first and last nodes survived.
+      if (revision === startedAt && batch.messages.length === blocks.length &&
+          blocks.every(b => cache.has(b.extractionRoot))) previous = batch;
+      return batch;
+    }
+
+    function dispose() {
+      observer.disconnect();
+      document.removeEventListener('input', onInput, true);
+      document.removeEventListener('change', onInput, true);
+      expanded.forEach(button => {
+        if (button.isConnected && /^(show less|read less|daha az göster)$/iu.test(button.textContent.trim())) button.click();
+      });
+    }
+    return { snapshot, dispose };
   }
 
   function getChatPathMatchers() { return ['/c/', '/share/']; }
@@ -862,7 +851,6 @@
     if (siteId && siteId !== 'chatgpt') throw new Error('Yalnızca ChatGPT destekleniyor.');
     if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
     if (!globalThis.ChatGPTHistory) throw new Error('Uzantıyı ve ChatGPT sekmesini yenileyin. Sohbet yükleyicisi bulunamadı.');
-    const cache = new Map();
     const canvas = includeApps ? { open: ChatGPTAppCapture.openCanvas() } : null;
     const theme = document.documentElement.classList.contains('dark') ||
       getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
@@ -871,24 +859,43 @@
     }
     const conversationId = location.pathname.match(/\/c\/([a-z0-9-]+)\/?$/i)?.[1];
     const controller = new AbortController();
-    let apiRequest;
-    const getApiMessages = () => apiRequest ??= extractChatGptApiMedia(conversationId, controller.signal, canvas);
-    collectingHistory = true;
+    const reader = createReader(controller.signal, includeApps);
+    let api = [];
+    const positions = new Map();
+    const request = extractChatGptApiMedia(conversationId, controller.signal, canvas, messages => {
+      api = messages;
+      messages.forEach((m, i) => { if (m.id) positions.set(m.id, i); });
+    });
+    let timer;
     try {
-      const { title, messages } = await ChatGPTHistory.collect(async (report) => {
-        const restore = await expandUserMessages();
-        try { return await extractChatGPT(cache, report, controller.signal, includeApps); }
-        finally { restore(); }
+      const { title, messages } = await ChatGPTHistory.collect(async report => {
+        const batch = await reader.snapshot(report);
+        batch.positions = positions;
+        if (api.length && api[0].role === 'user' && api.length === batch.messages.length) {
+          batch.complete = api.every((item, i) => item.id && item.id === batch.messages[i].id && item.role === batch.messages[i].role);
+        }
+        return batch;
       }, conversationId && (async () => {
         // Only an empty page can use this path. Never cover up gaps in a DOM export.
-        const apiMessages = await getApiMessages();
+        const apiMessages = await request;
         if (apiMessages[0]?.role !== 'user' || document.querySelector('[data-testid="stop-button"]')) return [];
         const recovered = mergeChatGptApiMedia([], apiMessages);
         return recovered.length === apiMessages.length ? recovered : [];
-      }), async (collected) => mergeChatGptApiMedia(collected, await getApiMessages()));
+      }), async collected => {
+        // A slow optional request must not hold up a verified DOM transcript.
+        await Promise.race([request, new Promise(resolve => {
+          timer = setTimeout(resolve, 5000);
+        })]);
+        return mergeChatGptApiMedia(collected, api);
+      });
       if (canvas) attachCanvas(messages, canvas);
       return { title, theme, messages: messages.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
-    } finally { controller.abort(); sessionToken = ''; collectingHistory = false; cache.clear(); }
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      reader.dispose();
+      sessionToken = '';
+    }
   }
 
   function normalizeUrl(href) {

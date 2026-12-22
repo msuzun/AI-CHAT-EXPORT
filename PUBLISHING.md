@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.5.0
+# Yayın rehberi — 1.6.0
 
 ## Paketler
 
-- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.5.0-chromium.zip` kullanın.
-- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.5.0-firefox.zip` kullanın.
-- `dist/chat-export-for-chatgpt-1.5.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.6.0-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.6.0-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.6.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -13,6 +13,7 @@ npm ci
 npm run build
 npm run check
 npm test
+npm run benchmark
 npm audit
 ```
 
@@ -51,9 +52,15 @@ Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgele
 
 ## İncelemeci notları
 
+### 1.6.0 — Tek HTML seçeneği ve hızlı sohbet okuma
+
+HTML çıktıları artık aynı çevrimdışı okuyucuyu kullanır. Önceki iki HTML tercihi otomatik olarak bu seçeneğe taşınır. Sağ tık menüsü ve uzantı penceresi beş biçimde de aynı aktarım işlevine gider. Görev kartlarında satıra tıklama, sayaç, ilerleme ve kartı sıfırlama desteklenir. Yatay kartlar ile sayısal sürgüler de çevrimdışı kullanılabilir.
+
+`npm run benchmark`, 100 ve 200 mesajlık yerel örneklerde okuma, önizleme ve HTML oluşturmayı zamanlar. Kaydırmayla yüklenen örneklerde sıra ve eksiksizlik de kontrol edilir. Yeni izin gerekmez.
+
 ### 1.5.0 — Etkileşimli HTML
 
-Klasik HTML seçeneği korunur. Yeni biçim, sohbeti yerel olarak çalışan tek bir HTML dosyasına kaydeder. Uzantının önizlemesinde yalnızca paketle gelen okuyucu çalışır. Desteklenen uygulama kaynakları metin olarak işlenir. Kullanıcı indirilen dosyada ayrıca **Çalıştır** seçtiğinde uygulama `sandbox="allow-scripts"` kullanan ayrı bir çerçevede açılır. Uzantı izinleri değişmedi.
+Bu sürümde eklenen etkileşimli biçim, sohbeti yerel olarak çalışan tek bir HTML dosyasına kaydeder. Uzantının önizlemesinde yalnızca paketle gelen okuyucu çalışır. Desteklenen uygulama kaynakları metin olarak işlenir. Kullanıcı indirilen dosyada ayrıca **Çalıştır** seçtiğinde uygulama `sandbox="allow-scripts"` kullanan ayrı bir çerçevede açılır. Uzantı izinleri değişmedi.
 
 `scripts/canvas-bundle.mjs`, Sucrase derleyicisini ve çıktı dosyasına eklenebilen yerel React, React DOM ve Tailwind kaynaklarını `lib/canvas.min.js` içinde paketler. Uygulama kaynağına göre gereken çalışma zamanı dosyaya gömülür. Derleme, kullanılmayan geliştirme kodunu çıkarır ve dinamik kod çalıştırma kalıplarını kontrol eder.
 

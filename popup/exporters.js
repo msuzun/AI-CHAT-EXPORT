@@ -155,6 +155,20 @@ function htmlToMarkdown(html) {
   return md;
 }
 
+// Store and transmit the chat array once. Preview and clipboard use this
+// same assembly step, including batches with a single selected conversation.
+function mergeChatsForExport({ previewChats, scope, appName }) {
+  if (scope === 'current') return previewChats[0];
+  const messages = [];
+  previewChats.forEach((chat, index) => {
+    const title = escapeHtml(chat.title || `Sohbet ${index + 1}`);
+    const source = chat.sourceUrl ? `<p style="margin:0;color:#64748b;font-size:12px;">${escapeHtml(chat.sourceUrl)}</p>` : '';
+    const html = `<h2 style="margin:0 0 6px 0;">${index + 1}. ${title}</h2>${source}`;
+    messages.push({ role: 'meta', html }, ...chat.messages);
+  });
+  return { title: `${appName} Tüm Sohbetler (${previewChats.length})`, theme: previewChats[0]?.theme, messages };
+}
+
 function buildBaseHtml(data, appName, options) {
   const opts = normalizeExportOptions(options);
   const { messages } = data;
@@ -182,9 +196,7 @@ function buildBaseHtml(data, appName, options) {
 }
 
 function exportMarkdown(data, appName, options) {
-  const { blocks, title } = buildBaseHtml(data, appName, options);
-  const md = buildMarkdownTextFromBlocks(blocks, title);
-  return new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  return new Blob([buildMarkdownText(data, appName, options)], { type: 'text/markdown;charset=utf-8' });
 }
 
 function buildMarkdownText(data, appName, options) {
@@ -206,41 +218,8 @@ function buildMarkdownTextFromBlocks(blocks, title) {
   return md.trim();
 }
 
-function exportHtml(data, appName, options) {
-  const { blocks, title } = buildBaseHtml(data, appName, options);
-  const full = `<!DOCTYPE html>
-<html lang="tr">
-<head>
-  <meta charset="UTF-8">
-  <title>${escapeHtml(title)}</title>
-  <style>
-    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;color:#1e293b;padding:24px;max-width:800px;margin:0 auto}
-    .msg-block{margin:1em 0;padding:1em;background:#f8fafc;border-left:4px solid #e2e8f0;border-radius:8px}
-    .msg-block.user{background:#f0f4ff;border-color:#bfdbfe}
-    .msg-block.meta{background:#fff;border-color:#cbd5e1}
-    .msg-label{font-size:0.75em;font-weight:600;color:#64748b;margin-bottom:0.5em}
-    [data-export-whitespace]{white-space:pre-wrap;overflow-wrap:anywhere}
-    .msg-content img{max-width:100%;height:auto}
-    .msg-content pre{background:#f1f5f9;padding:1em;border-radius:6px;overflow-x:auto}
-    .msg-content code{background:#f1f5f9;padding:.2em .4em;border-radius:4px}
-    .tok-kw{color:#1d4ed8;font-weight:600}
-    .tok-str{color:#b45309}
-    .tok-num{color:#0f766e}
-    .tok-com{color:#64748b;font-style:italic}
-  </style>
-</head>
-<body>
-  <h1>${escapeHtml(title)}</h1>
-  ${blocks}
-</body>
-</html>`;
-  return new Blob([full], { type: 'text/html;charset=utf-8' });
-}
-
 function exportPlainText(data, appName, options) {
-  const { blocks, title } = buildBaseHtml(data, appName, options);
-  const txt = buildPlainTextFromBlocks(blocks, title);
-  return new Blob([txt], { type: 'text/plain;charset=utf-8' });
+  return new Blob([buildPlainText(data, appName, options)], { type: 'text/plain;charset=utf-8' });
 }
 
 function buildPlainText(data, appName, options) {

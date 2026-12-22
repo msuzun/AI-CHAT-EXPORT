@@ -1,11 +1,12 @@
 {
   "name": "chat-export-for-chatgpt",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Export ChatGPT conversations to PDF",
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node scripts/check.mjs",
-    "test": "node --test scripts/*.test.cjs"
+    "test": "node --test scripts/*.test.cjs",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "devDependencies": {
     "@tailwindcss/browser": "4.1.18",

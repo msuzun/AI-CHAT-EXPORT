@@ -27,7 +27,7 @@
       <!-- Kapsam -->
       <label id="scopeLabel" class="format-label">Kapsam:</label>
       <select id="scopeSelect" class="format-select">
-        <option value="active">Sadece aktif chat</option>
+        <option value="current">Sadece aktif chat</option>
         <option value="selected">Secili sohbetler</option>
         <option value="all">Tum chatleri export et</option>
       </select>
@@ -93,8 +93,7 @@
           <option value="pdf">PDF</option>
           <option value="markdown">Markdown (.md)</option>
           <option value="word">Word (.doc)</option>
-          <option value="html">HTML (.html)</option>
-          <option id="interactiveFormat" value="interactive">Etkileşimli HTML (.html)</option>
+          <option id="interactiveFormat" value="html">Etkileşimli HTML (.html)</option>
           <option value="txt">Plain Text (.txt)</option>
         </select>
         <p id="interactiveHint" class="hint" hidden></p>
@@ -127,12 +126,7 @@
   </div>
   <script src="../lib/dompurify.min.js"></script><script src="../shared/browser-api.js"></script>
   <script src="../shared/settings.js"></script>
-  <script src="pdf-template.js"></script>
   <script src="exporters.js"></script>
-  <script src="../lib/canvas.min.js"></script>
-  <script src="interactive-html.js"></script>
-  <script src="../lib/html2pdf.bundle.min.js"></script>
-  <script src="pdf-engine.js"></script>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

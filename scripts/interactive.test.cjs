@@ -350,3 +350,150 @@ test('legacy author IDs and sibling attachments survive the new Markdown rendere
     assert.deepEqual(result.ids, ['u1', 'a1']);
     assert.equal(result.file, 'Report.pdf');
   });
+
+test('scrollable cards, Turkish pagers, task lists and range controls keep live state',
+  browserOptions, async t => {
+    const markup = `<main><section data-turn="user">[ ] Question</section><section data-turn="assistant">
+      <div id="strip" style="display:flex;width:160px;overflow-x:auto;scroll-snap-type:x mandatory">
+        <div style="flex:none;width:160px;scroll-snap-align:start">First card</div>
+        <div style="flex:none;width:160px;scroll-snap-align:start">Second card</div>
+      </div>
+      <div data-d-component="carousel">
+        <button aria-label="Önceki görsele git"></button>
+        <div data-d-component="slide" id="photo">Photo2</div>
+        <span>Görsel 2 / 3</span>
+        <button aria-label="Sonraki görsele git"></button>
+      </div>
+      <div data-carousel>
+        <div data-carousel-item id="item">Item1</div>
+        <div data-pagination>
+          <button aria-current="page">1</button><button>2</button>
+        </div>
+        <button id="unsafe" aria-label="Sonraki yanıt"></button>
+      </div>
+      <ul>
+        <li>[ ] <strong>Research</strong></li>
+        <li>[x] First draft</li>
+        <li>☐ Review draft</li>
+        <li>☑ Project approved</li>
+        <li data-checked="true">Task row</li>
+      </ul>
+      <button data-slot="checkbox" data-state="unchecked">Submit form</button>
+      <button data-slot="switch" data-state="checked">Toggle sound</button>
+      <div style="overflow-x:auto;width:30px"><pre><code>[x] Literal code</code></pre></div>
+      <p>Example [ ] marker in prose.</p>
+      <label>Amount<input type="range" min="-10" max="10" step="0.5" value="0"></label>
+      <div role="slider" aria-label="Distance" aria-valuemin="5" aria-valuenow="8" aria-valuemax="15"></div>
+    </section></main>`;
+    const result = await runFixture(t, markup, async (extract, render) => {
+      const strip = document.querySelector('#strip');
+      strip.scrollLeft = 160;
+      document.querySelector('input').value = '4.5';
+      let unsafe = 0, photo = 2;
+      document.addEventListener('click', event => {
+        if (event.target.closest('#unsafe,[data-slot],input')) unsafe++;
+      });
+      document.querySelectorAll('[data-d-component=carousel] button').forEach((button, index) => {
+        button.onclick = () => {
+          photo += index ? 1 : -1;
+          document.querySelector('#photo').textContent = 'Photo' + photo;
+          document.querySelector('[data-d-component=carousel] span').textContent = 'Görsel ' + photo + ' / 3';
+        };
+      });
+      const pages = document.querySelectorAll('[data-pagination] button');
+      pages.forEach((button, index) => {
+        button.onclick = () => {
+          pages.forEach(page => page.removeAttribute('aria-current'));
+          button.setAttribute('aria-current', 'page');
+          document.querySelector('#item').textContent = 'Item' + (index + 1);
+        };
+      });
+      const pdf = render(await extract());
+      const plain = document.createElement('div');
+      plain.textContent = '- [ ] Start\n- [X] Done\n~~~text\n[x] Code\n~~~';
+      ChatGPTTasks.markText(plain);
+      return {
+        cards: Array.from(pdf.querySelectorAll('[data-export-slide]'), el =>
+          [el.textContent.match(/First card|Second card|Photo\d|Item\d/)?.[0], !!el.dataset.exportActive]),
+        checks: Array.from(pdf.querySelectorAll('[data-export-task]'), el => el.dataset.exportTask),
+        ranges: Array.from(pdf.querySelectorAll('[data-export-control=range]'), el =>
+          [el.dataset.exportMin, el.dataset.exportValue, el.dataset.exportMax, el.dataset.exportStep]),
+        plainStates: Array.from(plain.querySelectorAll('[data-export-task]'), el => el.dataset.exportTask),
+        text: pdf.textContent, restored: [strip.scrollLeft, photo, pages[0].getAttribute('aria-current')], unsafe,
+      };
+    });
+    assert.deepEqual(result.cards, [
+      ['First card', false], ['Second card', true],
+      ['Photo1', false], ['Photo2', true], ['Photo3', false],
+      ['Item1', true], ['Item2', false],
+    ]);
+    assert.deepEqual(result.checks, ['unchecked', 'checked', 'unchecked', 'checked', 'checked', 'unchecked', 'checked']);
+    assert.deepEqual(result.plainStates, ['unchecked', 'checked']);
+    assert.deepEqual(result.ranges, [['-10', '4.5', '10', '0.5'], ['5', '8', '15', 'any']]);
+    assert.match(result.text, /Distance/);
+    assert.match(result.text, /Research/);
+    assert.match(result.text, /\[x\] Literal code/);
+    assert.deepEqual(result.restored, [160, 2, 'page']);
+    assert.equal(result.unsafe, 0);
+  });
+
+test('ChatGPT checklist cards retain clickable rows, a local count, progress and reset',
+  browserOptions, async t => {
+    const rows = Array.from({ length: 7 }, (_, i) => `
+      <div data-d-component="row">
+        <div data-orientation="left">
+          <button type="button" role="checkbox" data-d-component="checkbox"
+            aria-checked="${i === 2}" data-state="${i === 2 ? 'checked' : 'unchecked'}" value="on"></button>
+        </div>
+        <div data-d-component="box">🗒</div>
+        <div data-d-component="box">
+          <div data-d-component="text">Day ${i + 1}</div>
+          <div data-d-component="text">Description</div>
+          <div data-d-component="text">5 min</div>
+        </div>
+      </div><div data-d-component="divider"></div>`).join('');
+    const markup = `<main><section data-turn="user">Plan</section><section data-turn="assistant">
+    <div data-d-component="carousel">
+      <div data-d-component="card">
+        <div data-d-component="row"><span>This week</span><h3><span>1</span> / <span>7</span></h3></div>
+        <div data-d-component="box" data-d-has-height data-d-clip="true"><div data-d-component="box"></div></div>
+        ${rows}
+        <button data-d-component="button">Yeni hafta için sıfırla</button>
+      </div>
+      <div data-d-component="card">
+        <span>2/2</span><button data-d-component="button">Reset</button>
+      </div>
+      <div data-d-component="card">
+        <div data-d-component="box" data-d-has-height data-d-clip="true"></div>
+        <div data-d-component="row"><button role="checkbox" aria-checked="false">Exercise</button></div>
+        <button data-d-component="button">Reset all</button>
+      </div>
+    </div>
+      <div data-testid="checkbox"><input type="checkbox" checked>Nested</div>
+    </section></main>`;
+    const result = await runFixture(t, markup, async (extract, render) => {
+      let clicks = 0;
+      document.addEventListener('click', () => clicks++);
+      const pdf = render(await extract());
+      return {
+        counts: Array.from(pdf.querySelectorAll('[data-export-count]'), el => el.textContent),
+        progress: Array.from(pdf.querySelectorAll('[data-export-progress]'), el =>
+          [el.dataset.exportMin, el.dataset.exportMax, el.dataset.exportValue]),
+        resets: Array.from(pdf.querySelectorAll('[data-export-reset]'), el => el.textContent),
+        cards: pdf.querySelectorAll('[data-export-checklist]').length,
+        pages: pdf.querySelectorAll('[data-export-slide]').length,
+        rows: Array.from(pdf.querySelector('[data-export-checklist]').querySelectorAll('[data-export-task-row]'), el =>
+          [el.querySelector('[data-export-task]').dataset.exportTask, el.textContent.match(/Day \d/)?.[0]]),
+        checked: pdf.querySelectorAll('[data-export-task=checked]').length,
+        clicks,
+      };
+    });
+    assert.deepEqual(result.counts, ['1/7', '0/1']);
+    assert.deepEqual(result.progress, [['0', '7', '1'], ['0', '1', '0']]);
+    assert.deepEqual(result.resets, ['Yeni hafta için sıfırla', 'Reset all']);
+    assert.equal(result.cards, 2);
+    assert.equal(result.pages, 3);
+    assert.deepEqual(result.rows, Array.from({ length: 7 }, (_, i) => [i === 2 ? 'checked' : 'unchecked', 'Day ' + (i + 1)]));
+    assert.equal(result.checked, 2);
+    assert.equal(result.clicks, 0);
+  });

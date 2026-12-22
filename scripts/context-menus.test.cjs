@@ -3,6 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+function loadEntry(context, entry) {
+  const run = path => vm.runInContext(fs.readFileSync(require.resolve(path), 'utf8').replace(/^(?:import|export) .*;\r?$/gm, ''), context);
+  run('../platforms/platformManager.js');
+  run('../shared/settings.js');
+  return run(entry);
+}
+
 function fixture() {
   let language = 'tr';
   let removals = 0;
@@ -21,12 +28,8 @@ function fixture() {
       });
     } },
   };
-  const ctx = vm.createContext({ Ext, console, crypto, PlatformManager: {
-    getAllPatterns: () => ['https://chatgpt.com/*'],
-    getPlatform: () => ({ id: 'chatgpt', name: 'ChatGPT' }),
-  } });
-  vm.runInContext(fs.readFileSync(require.resolve('../shared/settings.js'), 'utf8'), ctx);
-  vm.runInContext(fs.readFileSync(require.resolve('../background.js'), 'utf8').replace(/^import .*;\r?\n/gm, ''), ctx);
+  const ctx = vm.createContext({ Ext, console, crypto, URL });
+  loadEntry(ctx, '../background.js');
   return { Ext, menus, setLanguage: value => { language = value; }, failNext: () => { fail = true; }, count: () => removals, idle: () => vm.runInContext('menuUpdate', ctx), refresh: () => vm.runInContext('createContextMenus()', ctx) };
 }
 
@@ -34,9 +37,9 @@ test('menus follow saved language on install, change, startup and reset', async 
   const f = fixture();
   f.Ext.runtime.onInstalled.listener(); await f.idle();
   assert.equal(f.menus.get('ai_chat_export_pdf').title, "PDF'e aktar");
-  assert.equal(f.menus.get('ai_chat_export_interactive').title, "Etkileşimli HTML'e aktar");
+  assert.equal(f.menus.get('ai_chat_export_html').title, "Etkileşimli HTML'e aktar");
   f.setLanguage('en'); f.Ext.storage.onChanged.listener({ language: { newValue: 'en' } }, 'sync'); await f.idle();
-  assert.deepEqual([...f.menus.values()].slice(1).map(m => m.title), ['Export to PDF','Export to Markdown','Export to Word','Export to HTML','Export to interactive HTML','Export to plain text']);
+  assert.deepEqual([...f.menus.values()].slice(1).map(m => m.title), ['Export to PDF','Export to Markdown','Export to Word','Export to interactive HTML','Export to plain text']);
   f.Ext.runtime.onStartup.listener(); await f.idle();
   assert.equal(f.menus.get('ai_chat_export_pdf').title, 'Export to PDF');
   const count = f.count();
@@ -47,37 +50,82 @@ test('menus follow saved language on install, change, startup and reset', async 
   assert.equal(f.menus.get('ai_chat_export_pdf').title, "PDF'e aktar");
 });
 
-test('static and interactive HTML context menus open distinct previews', async () => {
+// Exercise the popup click handler itself, including the default options it
+// reads from popup.html and sync storage. Route runtime messages to the worker.
+async function openPopup(Ext, tab) {
+  const html = fs.readFileSync(require.resolve('../popup/popup.html'), 'utf8');
+  const node = () => ({
+    classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {},
+    querySelector() { return this; }, setAttribute() {}, value: '',
+  });
+  const fields = Object.fromEntries(Array.from(html.matchAll(/ id="([^"]+)"/g), ([, id]) => [id, node()]));
+  for (const [, id, options] of html.matchAll(/<select id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+    fields[id].options = Array.from(options.matchAll(/<option[^>]+value="([^"]+)"/g), ([, value]) => ({ value }));
+    fields[id].value = fields[id].options[0].value;
+  }
+  const sender = { id: Ext.runtime.id, url: Ext.runtime.getURL('popup/popup.html') };
+  const runtime = {
+    onMessage: { addListener() {}, removeListener() {} },
+    sendMessage: msg => new Promise(resolve => Ext.runtime.onMessage.listener(msg, sender, resolve)),
+  };
+  const popup = vm.createContext({
+    window: {}, document: { body: node(), documentElement: node(), querySelector: node, getElementById: id => fields[id] },
+    setTimeout() {}, URL, Ext: { runtime, storage: Ext.storage, tabs: { query: async () => [tab] } },
+  });
+  await loadEntry(popup, '../popup/popup.js');
+  assert.equal(typeof fields.exportBtn.onclick, 'function', fields.error.textContent);
+  return fields;
+}
+
+test('all five right-click and popup formats use identical extraction and preview options', async () => {
   const { Ext } = fixture();
   const stored = {};
   const previews = [];
-  const appRequests = [];
-  Ext.runtime.getManifest = () => require('../manifest.json');
-  Ext.scripting = { executeScript: async () => {} };
-  Ext.tabs.sendMessage = async (_, msg) => {
-    appRequests.push(msg.includeApps);
-    return { data: { messages: [{ role: 'user', html: 'Example' }] } };
+  const reads = [];
+  const tab = { id: 1, url: 'https://chatgpt.com/c/example' };
+  const saved = { defaultFormat: 'interactive', defaultMessageFilter: 'assistant', defaultLabelLanguage: 'en',
+    defaultDateStampMode: 'both', defaultSyntaxHighlight: false };
+  Ext.storage.sync.get = async defaults => ({ ...defaults, ...saved });
+  Ext.scripting = { executeScript: async () => assert.fail('already loaded scripts were re-injected') };
+  Ext.tabs.sendMessage = async (id, msg) => {
+    reads.push({ id, ...msg });
+    return { data: { messages: [{ role: 'assistant', html: 'Answer' }] } };
   };
   Ext.storage.local.set = async values => Object.assign(stored, values);
   Ext.runtime.getURL = path => 'chrome-extension://test/' + path;
   Ext.windows = { create: async ({ url }) => {
     const token = new URL(url).searchParams.get('token');
-    previews.push(stored['preview_payload_' + token].format);
+    const { _savedAt, ...payload } = stored['preview_payload_' + token];
+    const { exportedAt, ...options } = payload.exportOptions;
+    assert.ok(_savedAt && Date.parse(exportedAt));
+    previews.push({ ...payload, exportOptions: options });
     return { tabs: [{ id: 8 }] };
   } };
-  for (const format of ['html', 'interactive']) {
-    await Ext.contextMenus.onClicked.listener({ menuItemId: 'ai_chat_export_' + format }, { id: 1, url: 'https://chatgpt.com/c/example' });
+  const exportOptions = { messageFilter: 'assistant', labelLanguage: 'en', dateStampMode: 'both',
+    syntaxHighlight: false, dateRangeStart: '', dateRangeEnd: '' };
+  const popup = await openPopup(Ext, tab);
+  assert.equal(popup.formatSelect.value, 'html');
+  assert.equal(popup.interactiveHint.hidden, false);
+  for (const format of ['pdf', 'markdown', 'word', 'html', 'txt']) {
+    await Ext.contextMenus.onClicked.listener({ menuItemId: 'ai_chat_export_' + format }, tab);
+    popup.formatSelect.value = format;
+    await popup.exportBtn.onclick();
+    assert.equal(popup.success.textContent, 'Önizleme penceresi açıldı.', popup.error.textContent);
+    const expected = { id: tab.id, action: 'EXTRACT_CHAT', siteId: 'chatgpt', includeApps: format === 'html' };
+    assert.deepEqual(reads.splice(0), [expected, expected]);
+    assert.equal(previews.length, 2);
+    assert.equal(previews[0].format, format);
+    assert.deepEqual(previews[0].exportOptions, exportOptions);
+    assert.deepEqual(previews.shift(), previews.shift());
   }
-  assert.deepEqual(previews, ['html', 'interactive']);
-  assert.deepEqual(appRequests, [false, true]);
 });
 
 test('rapid menu updates are serialized and recover after API errors', async () => {
   const f = fixture();
   await Promise.all([f.refresh(), f.refresh(), f.refresh()]);
-  assert.equal(f.menus.size, 7);
+  assert.equal(f.menus.size, 6);
   f.failNext(); await assert.rejects(f.refresh(), /Temporary failure/);
   f.setLanguage('en'); await f.refresh();
-  assert.equal(f.menus.size, 7);
+  assert.equal(f.menus.size, 6);
   assert.equal(f.menus.get('ai_chat_export_pdf').title, 'Export to PDF');
 });

@@ -21,6 +21,21 @@
         el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
   }
 
+  // The viewport can be a tiny part of a single answer. Skip everything
+  // already mounted, keeping part of the outermost turn in the next window.
+  function nextWindow(scroller, batch, direction) {
+    const up = direction === 'up';
+    const edge = up ? batch.anchor : batch.tail;
+    const height = scroller.clientHeight;
+    const top = scroller.scrollTop;
+    const origin = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect?.().top || 0;
+    const rect = edge?.getBoundingClientRect?.();
+    const step = Math.max(100, height * 0.8);
+    const delta = up ? Math.min(-step, (rect?.top ?? origin) - origin - step) :
+      Math.max(step, (rect?.bottom ?? origin) - origin - height + step);
+    return Math.max(0, Math.min(scroller.scrollHeight - height, top + delta));
+  }
+
   async function collect(snapshot, recoverEmpty, enrich) {
     const sourceUrl = location.href;
     function checkLocation() {
@@ -44,9 +59,11 @@
     let recoveryStarted = false;
     let recovered;
     let previousState = '';
+    let lastMove;
     let title = '';
     const status = document.createElement('div');
     status.setAttribute('role', 'status');
+    status.setAttribute('data-chat-export-status', '');
     status.setAttribute('aria-live', 'polite');
     status.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#172033;color:white;padding:14px 18px;border-radius:10px;font:14px system-ui;box-shadow:0 4px 20px #0004;max-width:340px';
     status.textContent = 'Sohbet mesajları bekleniyor…';
@@ -91,15 +108,19 @@
           if (elapsed >= stallTimeout) throw failure('Sohbet mesajları bulunamadı. Sohbeti açıp sayfayı yeniledikten sonra tekrar deneyin.');
           // Check the DOM again after recovery finishes. A late mount takes
           // precedence and must pass the normal history checks.
-          if (recovered?.length) return { title, messages: recovered, fromApi: true };
-          if (recoverEmpty && !recoveryStarted && elapsed >= 2000) {
+          // On a fresh navigation, an API response may beat the initial render.
+          // Give interactive controls time to mount before using plain text.
+          if (recovered?.length && elapsed >= 1800 && !isLoading(document.scrollingElement)) {
+            return { title, messages: recovered, fromApi: true };
+          }
+          if (recoverEmpty && !recoveryStarted) {
             recoveryStarted = true;
             status.textContent = 'Sohbet verileri kontrol ediliyor…';
             recoverEmpty().then((result) => { recovered = result; }, () => { recovered = []; });
           } else if (recovered) {
             status.textContent = 'Sohbet mesajları bekleniyor…';
           }
-          await pause(500);
+          await pause(100);
           continue;
         }
         // A late-mounted conversation can have its own scroll area inside the page.
@@ -111,10 +132,47 @@
           saved = { behavior: scroller.style.scrollBehavior, left: scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop };
           scroller.style.scrollBehavior = 'auto';
           direction = 'down';
+          lastMove = null;
           closestEdge = Infinity;
           quietSince = Date.now();
         }
         const previousCount = records.size;
+        // If a virtualized list recycled the whole window during a jump,
+        // backtrack until we have a common message or adjacent turn indices.
+        // Do not concatenate disconnected chunks and silently lose a turn.
+        if (lastMove && messages.length && !messages.some(m => records.has(m._historyKey))) {
+          const edge = direction === 'up' ? messages.at(-1) : messages[0];
+          const known = direction === 'up' ? records.get(order[0]) : records.get(order.at(-1));
+          const step = direction === 'up' ? -1 : 1;
+          const adjacent = (Number.isInteger(edge._turnIndex) && Number.isInteger(known?._turnIndex) &&
+            edge._turnIndex === known._turnIndex + step) ||
+            (batch.positions?.has(edge.id) && batch.positions.get(edge.id) === batch.positions.get(known?.id) + step);
+          if (!adjacent) {
+            if (Date.now() - lastProgress >= stallTimeout) throw failure('Sohbet bölümleri birleştirilemedi. Eksik dosya oluşturulmadı.');
+            if (Math.abs(lastMove.from - scroller.scrollTop) <= 2) {
+              if (Date.now() - lastMove.started > 1500) throw failure('Ardışık mesajlar doğrulanamadı. Eksik dosya oluşturulmadı.');
+              await pause(60);
+              continue;
+            }
+            const middle = (lastMove.from + scroller.scrollTop) / 2;
+            scroller.scrollTo({ top: middle, behavior: 'instant' });
+            await pause(35);
+            continue;
+          }
+        }
+        if (!messages.length || batch.anchor?.isConnected === false || batch.tail?.isConnected === false) {
+          if (Date.now() - lastProgress >= stallTimeout) throw failure('Sohbet bölümü yüklenemedi. Eksik dosya oluşturulmadı.');
+          await pause(60);
+          continue;
+        }
+        // React can keep the previous nodes briefly after a scroll event.
+        // Wait for the new window before treating that offset as verified.
+        if (lastMove && Date.now() - lastMove.started < 120 &&
+            lastMove.first === messages[0]._historyKey && lastMove.last === messages.at(-1)._historyKey) {
+          await pause(32);
+          continue;
+        }
+        lastMove = null;
         let changed = false;
         // Insert new turns before their next known neighbour; preserve repeated text.
         for (let i = messages.length - 1; i >= 0; i--) {
@@ -123,7 +181,7 @@
           if (!key) throw failure('Mesaj kimliği belirlenemedi; eksik aktarım engellendi.');
           const old = records.get(key);
           if (!old) {
-            const next = messages.slice(i + 1).find((m) => records.has(m._historyKey));
+            const next = messages[i + 1];
             const at = next ? order.indexOf(next._historyKey) : direction === 'up' && order.length ? 0 : order.length;
             order.splice(at, 0, key);
           }
@@ -144,11 +202,15 @@
         const busy = isLoading(scroller);
         const atEdge = remaining <= 2;
         if (busy) quietSince = now;
-        if (atEdge && !busy && now - quietSince >= (direction === 'up' ? 8000 : 2000)) {
-          if (direction === 'down') {
+        // The authenticated path can certify the list immediately. Otherwise
+        // verify both scroll boundaries, including a quiet period for lazy mounts.
+        const covered = !busy && batch.complete === true;
+        if (covered || (atEdge && !busy && now - quietSince >= (direction === 'up' ? 650 : 180))) {
+          if (!covered && direction === 'down') {
             direction = 'up';
             closestEdge = Infinity;
             quietSince = now;
+            continue;
           } else {
             const result = order.map((key) => records.get(key));
             const indexed = result.filter((m) => Number.isInteger(m._turnIndex));
@@ -170,10 +232,14 @@
           }
         }
         if (now - lastProgress >= stallTimeout) throw failure('Sohbet yüklemesi 45 saniyedir ilerlemiyor. Eksik dosya oluşturulmadı; tekrar deneyin.');
-        const step = Math.max(100, Math.floor(scroller.clientHeight * 0.65));
-        const destination = direction === 'up' ? Math.max(0, scroller.scrollTop - step) : Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + step);
-        scroller.scrollTo({ top: destination, behavior: 'instant' });
-        await pause(500);
+        if (!atEdge && !busy) {
+          const destination = nextWindow(scroller, batch, direction);
+          lastMove = { from: scroller.scrollTop, started: now, first: messages[0]._historyKey, last: messages.at(-1)._historyKey };
+          scroller.scrollTo({ top: destination, behavior: 'instant' });
+          await pause(32);
+        } else {
+          await pause(busy || now - quietSince > 650 ? 120 : 60);
+        }
       }
     } finally {
       clearInterval(heartbeat);

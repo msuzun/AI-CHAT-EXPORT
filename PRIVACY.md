@@ -1,6 +1,6 @@
 # Chat Export for ChatGPT — Privacy policy
 
-Updated 22 December 2026 for version 1.5.0.
+Updated 23 December 2026 for version 1.6.0.
 
 Chat Export for ChatGPT is an independent browser extension, not affiliated with, sponsored by or endorsed by OpenAI. ChatGPT and OpenAI are trademarks of OpenAI. The service name identifies compatibility; this statement does not grant trademark permission.
 

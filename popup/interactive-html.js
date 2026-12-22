@@ -5,7 +5,7 @@
     'table thead tbody tfoot th tr td caption colgroup col label details summary ' +
     'math mrow mi mo mn mtext mfrac msub msup msubsup msqrt mroot mover munder munderover mtable mtr mtd mspace semantics').split(' ');
   const messageAttrs = ['class', 'href', 'src', 'alt', 'title', 'dir', 'lang', 'colspan', 'rowspan', 'start', 'reversed', 'open',
-    ...('interactive group kind active control multiple value min max progress task task-row action slide total panel heading ' +
+    ...('interactive group kind active control multiple value min max step progress checklist count reset task task-row action slide total panel heading ' +
       'attachment whitespace').split(' ').map(key => 'data-export-' + key)];
 
   // A fresh allowlist keeps host IDs, signed image URLs, form state, page styles
@@ -339,6 +339,42 @@
     updateBottom();
 
     let sequence = 0;
+    function enableSwipe(box, move) {
+      let start;
+      const stop = () => {
+        start = null;
+        box.classList.remove('dragging');
+      };
+      box.addEventListener('dragstart', event => {
+        if (event.target.matches('img')) event.preventDefault();
+      });
+      box.addEventListener('pointerdown', event => {
+        if (event.isTrusted && !event.isPrimary) return stop();
+        if (event.button !== 0 || event.target.closest('.carousel') !== box ||
+            event.target.closest('a,input,label,summary,select,textarea,button:not([data-action=zoom]),pre,table,[data-export-task-row]')) return;
+        start = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      });
+      box.addEventListener('pointermove', event => {
+        if (!start || start.id !== event.pointerId || box.classList.contains('dragging')) return;
+        if (event.isTrusted && event.pointerType === 'mouse' && !(event.buttons & 1)) return stop();
+        const dx = Math.abs(event.clientX - start.x);
+        const dy = Math.abs(event.clientY - start.y);
+        if (dy > 10 && dy > dx) return stop();
+        if (dx < 10 || dx <= 1.5 * dy) return;
+        box.classList.add('dragging');
+        if (event.isTrusted) box.setPointerCapture(event.pointerId);
+      });
+      box.addEventListener('pointerup', event => {
+        if (!start || start.id !== event.pointerId) return;
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        stop();
+        if (Math.abs(dx) >= 36 && Math.abs(dx) > 1.5 * Math.abs(dy)) move(dx < 0 ? 1 : -1);
+      });
+      box.addEventListener('pointercancel', stop);
+      box.addEventListener('lostpointercapture', event => { if (event.target === box) stop(); });
+    }
+
     function widget(cards, tabs) {
       const box = make('section', tabs ? 'tabs' : 'carousel');
       cards[0].before(box);
@@ -347,8 +383,9 @@
       const choices = [];
       const prev = button('prev', tr('Önceki sayfa', 'Previous page'), 'prev');
       const next = button('next', tr('Sonraki sayfa', 'Next page'), 'next');
-      const count = make('span', 'counter');
-      count.setAttribute('aria-live', 'polite');
+      const page = make('select', 'counter');
+      page.dataset.action = 'page';
+      page.setAttribute('aria-label', tr('Sayfaya git', 'Go to page'));
       if (tabs) {
         controls.setAttribute('role', 'tablist');
         box.append(controls);
@@ -374,33 +411,31 @@
           tab.onclick = () => show(i);
           controls.append(tab);
           choices.push(tab);
+        } else {
+          const option = make('option', '', (i + 1) + ' / ' + cards.length);
+          option.value = i + 1;
+          page.append(option);
+          card.setAttribute('role', 'group');
+          card.setAttribute('aria-label', option.textContent);
         }
       });
       if (!tabs) {
         prev.onclick = () => show(active - 1);
         next.onclick = () => show(active + 1);
-        controls.append(prev, count, next);
+        page.onchange = () => show(page.selectedIndex);
+        controls.append(prev, page, next);
         box.append(controls);
         box.tabIndex = 0;
-        let start;
-        box.addEventListener('touchstart', event => {
-          start = event.target.closest('.carousel') === box && event.touches.length === 1 ? event.touches[0] : null;
-        }, { passive: true });
-        box.addEventListener('touchend', event => {
-          if (!start) return;
-          const end = event.changedTouches[0];
-          const dx = end.clientX - start.clientX;
-          if (Math.abs(dx) > 48 && Math.abs(dx) > 1.5 * Math.abs(end.clientY - start.clientY)) show(active + (dx < 0 ? 1 : -1));
-          start = null;
-        }, { passive: true });
+        enableSwipe(box, step => show(active + step));
       }
       (tabs ? controls : box).addEventListener('keydown', event => {
-        if (event.target.closest('.carousel,.tabs') !== box || event.target.closest('input,pre,textarea')) return;
+        if (event.target.closest('.carousel,.tabs') !== box || event.target.closest('input,pre,textarea,select')) return;
         const targets = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: cards.length - 1 };
         if (!Object.hasOwn(targets, event.key)) return;
         event.preventDefault();
         show(targets[event.key]);
         if (tabs) choices[active].focus();
+        else if (event.target.disabled) box.focus({ preventScroll: true });
       });
       function show(index) {
         active = Math.min(Math.max(0, index), cards.length - 1);
@@ -413,9 +448,68 @@
         });
         prev.disabled = active === 0;
         next.disabled = active === cards.length - 1;
-        count.textContent = (active + 1) + ' / ' + cards.length;
+        if (!tabs) page.selectedIndex = active;
       }
       show(active);
+    }
+
+    function restoreRange(marker) {
+      const { exportMin, exportMax, exportStep, exportValue } = marker.dataset;
+      const [min, max, value] = [exportMin, exportMax, exportValue].map(Number);
+      if (![min, max, value].every(Number.isFinite) || min >= max) return;
+      const input = make('input');
+      input.id = 'range-' + (++sequence);
+      input.type = 'range';
+      input.min = min;
+      input.max = max;
+      input.step = Number.isFinite(+exportStep) && +exportStep > 0 ? exportStep : 'any';
+      input.defaultValue = input.value = value;
+      const output = make('output');
+      output.setAttribute('for', input.id);
+      marker.replaceChildren(input, output);
+      const label = marker.closest('[data-export-task-row]')?.textContent.trim();
+      input.setAttribute('aria-label', label || tr('Değer', 'Value'));
+      input.onchange = input.oninput = () => {
+        output.value = marker.dataset.exportValue = input.value;
+      };
+      input.oninput();
+    }
+
+    // A reply may contain several independent cards, even inside other widgets.
+    function restoreChecklist(card) {
+      const owned = selector => Array.from(card.querySelectorAll(selector))
+        .filter(el => el.closest('[data-export-checklist]') === card);
+      const items = owned('[data-export-task-row] input[data-export-control=checkbox]');
+      if (!items.length) return;
+      const counters = owned('[data-export-count]');
+      // Original progress widgets keep their own labels and values within a card.
+      const meters = owned('[data-export-progress]:not([data-export-interactive])');
+      for (const count of counters) count.setAttribute('aria-live', 'polite');
+      for (const meter of meters) {
+        const progress = make('progress');
+        progress.max = items.length;
+        progress.setAttribute('aria-label', tr('Tamamlanan görevler', 'Completed tasks'));
+        meter.replaceChildren(progress);
+      }
+      function update() {
+        const done = items.filter(item => item.checked && !item.indeterminate).length;
+        for (const count of counters) count.textContent = done + '/' + items.length;
+        for (const meter of meters) {
+          meter.dataset.exportValue = done;
+          meter.firstElementChild.value = done;
+        }
+      }
+      for (const marker of owned('[data-export-reset]')) {
+        const reset = button('reset', marker.textContent.trim() || tr('Sıfırla', 'Reset'));
+        reset.dataset.exportReset = 'true';
+        reset.onclick = () => {
+          for (const item of items) item.checked = item.indeterminate = false;
+          update();
+        };
+        marker.replaceWith(reset);
+      }
+      for (const item of items) item.addEventListener('change', update);
+      update();
     }
 
     function restoreWidgets(message, index) {
@@ -439,25 +533,31 @@
       }
       for (const cards of groups.values()) widget(cards, cards[0].dataset.exportKind === 'tabs');
 
+      for (const range of message.querySelectorAll('span[data-export-control=range]')) restoreRange(range);
       for (const mark of message.querySelectorAll('span[data-export-task]')) {
         const input = make('input');
         const type = mark.dataset.exportControl;
         input.type = type === 'radio' || (type === 'option' && !mark.dataset.exportMultiple) ? 'radio' : 'checkbox';
+        if (!type || type === 'checkbox') input.dataset.exportControl = 'checkbox';
         if (type === 'switch') input.setAttribute('role', 'switch');
         if (input.type === 'radio') input.name = 'choice-' + index + '-' + mark.dataset.exportGroup;
         input.defaultChecked = input.checked = mark.dataset.exportTask === 'checked';
         input.indeterminate = mark.dataset.exportTask === 'mixed';
         const row = mark.closest('[data-export-task-row]');
         mark.replaceWith(input);
-        if (!row || row.matches('label')) continue;
+        if (!row || row.closest('label')) continue;
         input.setAttribute('aria-label', row.textContent.trim().slice(0, 160) || tr('Seçim', 'Choice'));
         if (row.querySelectorAll('input,[data-export-task]').length === 1) {
           row.addEventListener('click', e => {
-            if (!e.target.closest('input,button,a,label,summary')) input.click();
+            if (e.target.closest('[data-export-task-row]') !== row ||
+                e.target.closest('input,button,a,label,summary,select,textarea')) return;
+            input.click();
           });
         }
       }
+      for (const card of message.querySelectorAll('[data-export-checklist]')) restoreChecklist(card);
       for (const el of message.querySelectorAll('[data-export-progress][data-export-value]')) {
+        if (el.querySelector('progress')) continue;
         const bar = make('progress');
         bar.max = Number(el.dataset.exportMax) - Number(el.dataset.exportMin);
         bar.value = Number(el.dataset.exportValue) - Number(el.dataset.exportMin);
@@ -465,7 +565,7 @@
         el.prepend(bar);
       }
       for (const el of message.querySelectorAll('[data-export-action]')) {
-        if (el.querySelector('input')) continue;
+        if (el.matches('[data-export-reset]') || el.querySelector('input,[data-export-reset]')) continue;
         const check = make('input');
         check.type = 'checkbox';
         check.title = tr('Bu kopyada tamamlandı olarak işaretle', 'Mark complete in this copy');
@@ -673,9 +773,11 @@ pre {margin:0;padding:15px 17px;white-space:pre;overflow:auto}
 .tok-num {color:light-dark(#b24809,#ffb987)}.tok-com {color:var(--muted);font-style:italic}
 details {padding:12px 16px}summary {font-weight:600}details[open] summary {margin-bottom:10px}
 section[data-export-slide],section[data-export-panel] {padding:18px}
+.carousel>[data-export-slide] {touch-action:pan-y pinch-zoom}
+.carousel.dragging {user-select:none;cursor:grabbing}
 .controls {padding:8px;overflow-x:auto}
-.carousel .controls {border-top:1px solid var(--line);justify-content:center}
-.counter {font-size:13px;font-variant-numeric:tabular-nums;text-align:center;min-width:56px;color:var(--muted)}
+.carousel>.controls {border-top:1px solid var(--line);justify-content:center}
+.counter {font-family:inherit;font-size:13px;font-variant-numeric:tabular-nums;text-align:center;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:5px 8px;cursor:pointer}
 .controls[role=tablist] {border-bottom:1px solid var(--line)}
 [role=tab] {flex:none;padding:9px 16px;font-weight:500;font-size:14px;color:var(--muted)}
 [role=tab][aria-selected=true] {background:var(--soft);color:var(--fg);font-weight:600}
@@ -688,6 +790,22 @@ input[role=switch]:checked {background:#119676}
 input[role=switch]:before {content:"";display:block;background:white;width:13px;height:13px;border-radius:50%}
 input[role=switch]:checked:before {margin-left:auto}
 progress {vertical-align:middle;margin-right:10px;max-width:60%}
+[data-export-control=range] {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:8px 0}
+[data-export-control=range] input {width:100%;margin:0;cursor:pointer}
+[data-export-control=range] output {font-variant-numeric:tabular-nums;font-size:14px;min-width:3em;text-align:center;padding:3px 10px;background:var(--soft);border-radius:9px}
+[data-export-checklist] {display:block;border:1px solid var(--line);border-radius:18px;padding:clamp(12px,3cqw,20px);margin:16px 0;background:var(--bg);line-height:1.45}
+[data-export-count] {font-size:14px;font-variant-numeric:tabular-nums;color:var(--muted)}
+[data-export-checklist] progress {display:block;appearance:none;width:100%;max-width:none;height:7px;border:none;border-radius:999px;overflow:hidden;background:var(--line);margin:12px 0 6px}
+[data-export-checklist] progress::-webkit-progress-bar {background:var(--line)}
+[data-export-checklist] progress::-webkit-progress-value {background:#119676;border-radius:999px}
+[data-export-checklist] progress::-moz-progress-bar {background:#119676;border-radius:999px}
+[data-export-checklist] [data-export-task-row] {display:flex;align-items:center;gap:12px;margin:0;padding:13px 2px}
+[data-export-checklist] [data-export-task-row]~[data-export-task-row] {border-top:1px solid var(--line)}
+[data-export-checklist] [data-export-task-row] input[type=checkbox] {width:20px;height:20px;margin:0;vertical-align:middle;flex:none}
+[data-export-checklist] [data-export-task-row]>:last-child:not(:only-child) {min-width:0;flex:1}
+[data-export-checklist] [data-export-task-row]>div:last-child>div:first-child {font-weight:600}
+[data-export-checklist] [data-export-task-row]>div:last-child>div+div {font-size:14px;color:var(--muted);margin-top:2px}
+button[data-export-reset] {display:flex;max-width:100%;margin:12px auto 0;padding:9px 18px;border:1px solid var(--line);border-radius:999px;font-size:14px;font-weight:500}
 [data-action=bottom],.notice:not(:empty) {position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:var(--bg);border:1px solid var(--line);border-radius:22px;box-shadow:0 3px 14px #0001}
 .notice:not(:empty) {padding:8px 16px;font-size:14px;z-index:3;background:var(--fg);color:var(--bg)}
 [data-action=bottom] {left:auto;right:max(16px,calc((100% - 930px)/2));transform:none}
