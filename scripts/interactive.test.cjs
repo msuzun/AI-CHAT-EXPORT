@@ -497,3 +497,97 @@ test('ChatGPT checklist cards retain clickable rows, a local count, progress and
     assert.equal(result.checked, 2);
     assert.equal(result.clicks, 0);
   });
+
+test('ChatGPT image buttons inside a nested gallery survive separately from their parent deck',
+  browserOptions, async t => {
+    const src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    const pictures = ['Pine', 'Cedar', 'Oak'].map(name => `
+      <button type="button" data-d-component="button" aria-label="${name}">
+        <picture aria-hidden="true"><img aria-hidden="true" src="${src}" alt=""></picture>
+      </button>`).join('');
+    const markup = `<style>
+        .f4gx { width: 220px; overflow-x: auto }
+        .f4gx > div { display: flex; gap: 8px }
+        .f4gx button { box-sizing: border-box; flex: 0 0 128px }
+      </style>
+      <main><section data-turn="user">Compare</section><section data-turn="assistant">
+        <div data-d-component="carousel">
+          <div data-d-component="card" style="display:none">Map</div>
+          <div data-d-component="card">
+            <h3>Forest</h3>
+            <div data-d-component="image_group">
+              <div class="f4gx"><div data-d-component="row">${pictures}</div></div>
+            </div>
+          </div>
+          <button aria-label="Next response">Unrelated action</button>
+        </div>
+        <div data-d-component="image_group">
+          <div data-d-component="grid" style="display:grid;grid-template-columns:repeat(2,1fr)">${pictures}</div>
+        </div>
+      </section></main>`;
+    const result = await runFixture(t, markup, async extract => {
+      const viewport = document.querySelector('.f4gx');
+      viewport.scrollLeft = 136;
+      let clicks = 0;
+      document.addEventListener('click', () => clicks++);
+      const { data, error } = await extract();
+      if (error) throw new Error(error);
+      const output = document.createElement('div');
+      output.innerHTML = data.messages[1].html;
+      const deck = output.querySelectorAll('[data-export-slide]:not([data-export-strip])');
+      const images = output.querySelectorAll('[data-export-strip]');
+      return {
+        active: Array.from(deck, el => !!el.dataset.exportActive),
+        nested: deck[1].querySelectorAll('[data-export-strip]').length,
+        groups: new Set(Array.from(output.querySelectorAll('[data-export-slide]'), el => el.dataset.exportGroup)).size,
+        pictures: Array.from(images, el => [el.querySelector('img')?.alt, !!el.dataset.exportActive, el.dataset.exportWidth]),
+        grid: output.querySelectorAll('[data-d-component=grid] img').length,
+        embedded: output.querySelectorAll('img[src^="data:image/"]').length,
+        actions: output.querySelectorAll('button,[role=button]').length,
+        clicks, original: viewport.scrollLeft,
+      };
+    });
+    assert.deepEqual(result.active, [false, true]);
+    assert.equal(result.nested, 3);
+    assert.equal(result.groups, 2);
+    assert.deepEqual(result.pictures, [['Pine', false, '128'], ['Cedar', true, '128'], ['Oak', false, '128']]);
+    assert.equal(result.grid, 3);
+    assert.equal(result.embedded, 6);
+    assert.equal(result.actions, 0);
+    assert.equal(result.original, 136);
+    assert.equal(result.clicks, 0);
+  });
+
+test('CSS-only horizontal overflow preserves card widths without reclassifying grids, tables or forms',
+  browserOptions, async t => {
+    const markup = `<style>
+        .x7b { width: 220px; overflow-x: auto }
+        .s9k { display: flex; gap: 8px }
+        .s9k > * { flex: 0 0 128px }
+        .g2u { display: grid; grid-template-columns: repeat(2, 180px) }
+      </style>
+      <main><section data-turn="user">Compare</section><section data-turn="assistant">
+        <div class="x7b"><div class="s9k"><article>Lake</article><article>Park</article><article>Garden</article></div></div>
+        <div class="x7b g2u"><div>One</div><div>Two</div><div>Three</div><div>Four</div></div>
+        <div class="x7b"><table><tr><td>Long text</td><td>Other text</td></tr></table></div>
+        <form class="x7b s9k"><div>Draft</div><div>Secret</div></form>
+      </section></main>`;
+    const result = await runFixture(t, markup, async extract => {
+      document.querySelector('.x7b').scrollLeft = 136;
+      const { data, error } = await extract();
+      if (error) throw new Error(error);
+      const output = document.createElement('div');
+      output.innerHTML = data.messages[1].html;
+      return {
+        pages: output.querySelectorAll('[data-export-slide]').length,
+        cards: Array.from(output.querySelectorAll('[data-export-strip]'), el =>
+          [el.querySelector('article').textContent, !!el.dataset.exportActive, el.dataset.exportWidth]),
+        text: output.textContent,
+      };
+    });
+    assert.equal(result.pages, 3);
+    assert.deepEqual(result.cards, [['Lake', false, '128'], ['Park', true, '128'], ['Garden', false, '128']]);
+    assert.match(result.text, /OneTwoThreeFour/);
+    assert.match(result.text, /Other text/);
+    assert.doesNotMatch(result.text, /Draft|Secret/);
+  });

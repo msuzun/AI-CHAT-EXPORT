@@ -19,7 +19,15 @@
   const historyNodeIds = new WeakMap();
   let historyNodeSequence = 0;
   function imageToBase64(url, signal) {
-    if (!url || url.startsWith('data:')) return url;
+    if (!url) return '';
+    if (/^data:/i.test(url)) {
+      const parts = url.match(/^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)(?:;charset=[^;,]+)?(;base64)?,([\s\S]+)$/i);
+      if (!parts) return '';
+      try {
+        const bytes = parts[2] ? parts[3].replace(/\s/g, '') : btoa(unescape(encodeURIComponent(decodeURIComponent(parts[3]))));
+        return 'data:image/' + parts[1] + ';base64,' + bytes;
+      } catch { return ''; }
+    }
     if (!mediaBySignal.has(signal)) mediaBySignal.set(signal, new Map());
     const cache = mediaBySignal.get(signal);
     if (!cache.has(url)) cache.set(url, fetchImage(url, signal));
@@ -50,20 +58,17 @@
 
   async function imageElementToBase64(img, signal) {
     if (!img) return '';
-    const srcset = img.getAttribute('srcset') || img.closest('picture')?.querySelector('source[srcset]')?.getAttribute('srcset') || '';
-    const srcsetCandidate = srcset.split(',').map((part) => part.trim().split(/\s+/)[0]).filter(Boolean).pop() || '';
-    const src =
-      img.currentSrc ||
-      img.getAttribute('src') ||
-      img.getAttribute('data-src') ||
-      img.getAttribute('data-original') ||
-      srcsetCandidate ||
-      img.src ||
-      '';
+    const srcset = img.dataset.srcset || img.getAttribute('srcset') ||
+      img.closest('picture')?.querySelector('source[srcset]')?.getAttribute('srcset') || '';
+    // Let the browser resolve picture sources. A lazy loader may still be
+    // displaying a 1x1 transparent GIF while its real source is in data-srcset.
+    const last = srcset.trim().split(/,\s+(?=\S)/).at(-1).split(/\s+/)[0];
+    const tiny = img.naturalWidth <= 1 && /^data:image\//.test(img.currentSrc || img.src);
+    const src = (tiny && last) || img.currentSrc || img.getAttribute('src') || img.dataset.src || img.dataset.original || last || img.src;
     if (!src) return '';
 
     // Prefer an embedded source over a screenshot of the displayed thumbnail.
-    const original = img.getAttribute('data-original') || img.getAttribute('data-src') || src;
+    const original = img.dataset.original || img.dataset.src || (img.dataset.srcset && last) || src;
     try {
       const dataUrl = await imageToBase64(original, signal);
       if (dataUrl?.startsWith('data:image/')) return dataUrl;
@@ -167,6 +172,7 @@
   function makeMediaPlaceholder(source, fallbackLabel) {
     const span = document.createElement('span');
     span.setAttribute('data-export-attachment', 'true');
+    if (source.matches('img')) span.setAttribute('data-export-missing-image', 'true');
     const label =
       source?.getAttribute?.('alt') ||
       source?.getAttribute?.('title') ||
@@ -215,6 +221,9 @@
         return;
       }
       const replacement = document.createElement('span');
+      for (const attr of ['data-export-ui', 'data-export-layout']) {
+        if (el.hasAttribute(attr)) replacement.setAttribute(attr, el.getAttribute(attr));
+      }
       const isAttachment = /\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z)\b/i.test(text) ||
         /attachment|file/i.test(`${el.getAttribute('data-testid') || ''} ${el.getAttribute('aria-label') || ''}`);
       if (isAttachment) replacement.setAttribute('data-export-attachment', 'true');
@@ -236,7 +245,7 @@
         if (['href','src','xlink:href','action','formaction'].includes(attr.name)) {
           try {
             const url = new URL(attr.value, location.href);
-            if (!['https:', 'http:', 'mailto:'].includes(url.protocol) && !(el.tagName === 'IMG' && /^data:image\/(png|jpeg|webp|gif|svg\+xml)[;,]/i.test(attr.value))) el.removeAttribute(attr.name);
+            if (!['https:', 'http:', 'mailto:'].includes(url.protocol) && !(el.tagName === 'IMG' && /^data:image\/(png|jpe?g|webp|gif|avif|svg\+xml)[;,]/i.test(attr.value))) el.removeAttribute(attr.name);
           } catch (_) { el.removeAttribute(attr.name); }
         }
       }
@@ -508,7 +517,7 @@
       message = message || { id: apiMessage.id, role: apiMessage.role, html: '', timestamp: apiMessage.timestamp };
       const holder = document.createElement('div');
       holder.replaceChildren(DOMPurify.sanitize(message.html || '', { RETURN_DOM_FRAGMENT: true, FORCE_BODY: true, ADD_TAGS: ['style'] }));
-      const interactive = holder.querySelector('[data-export-interactive]');
+      const interactive = holder.querySelector('[data-export-interactive],[data-export-ui]:not([data-export-ui="photo"])');
       if (apiMessage.text && !interactive && (apiMessage.role === 'user' || !holder.textContent.trim())) {
         const media = Array.from(holder.querySelectorAll('img,[data-export-attachment]')).map((el) => el.cloneNode(true));
         holder.replaceChildren();
@@ -519,9 +528,19 @@
         holder.append(text, ...media);
       }
       const apiImages = apiMessage.media.filter((media) => media.type === 'image');
-      // Keep slide illustrations in their original panels when API assets arrive.
-      const replaceable = holder.querySelectorAll('img:not([data-export-canvas-image]):not([data-export-svg-image])');
-      if (apiImages.length && apiImages.length >= replaceable.length && !interactive) replaceable.forEach((img) => img.remove());
+      // A single unambiguous upgrade can use the original node. Preserve
+      // captions, grid positions and panel ownership when multiple assets exist.
+      const replaceable = holder.querySelectorAll('img:not([data-export-icon],[data-export-canvas-image],[data-export-svg-image],[data-export-background-image]),[data-export-missing-image]');
+      if (apiImages.length === 1 && replaceable.length === 1 && (!interactive || replaceable[0].hasAttribute('data-export-missing-image'))) {
+        const slot = replaceable[0];
+        const image = slot.matches('img') ? slot : document.createElement('img');
+        image.src = apiImages[0].dataUrl;
+        if (image !== slot) {
+          image.alt = apiImages[0].name;
+          if (slot.dataset.exportLayout) image.dataset.exportLayout = slot.dataset.exportLayout;
+          slot.replaceWith(image);
+        }
+      }
       const seenImages = new Set(Array.from(holder.querySelectorAll('img')).map((img) => img.src));
       const mediaBlock = document.createElement('div');
       mediaBlock.setAttribute('data-export-api-media', 'true');
@@ -565,35 +584,51 @@
 
   const backgrounds = '[style*="background" i],[role="img"],[class*="bg-"],[class*="image" i],[data-bg]';
   const mediaSelector = 'img,canvas,picture,video,svg,' + backgrounds;
-  async function cloneWithBase64Images(node, signal, onProgress, groups = { count: 0 }) {
+  async function cloneWithBase64Images(node, signal, onProgress, groups) {
     signal.throwIfAborted();
     // A single reply can contain many lazy panels and images. Give each new
     // panel or media request its own inactivity window.
     onProgress();
     node.querySelectorAll('img[loading="lazy"]').forEach(img => { img.loading = 'eager'; });
-    const clone = node.cloneNode(true);
-    const copies = new Map();
-    if (ChatGPTInteractive.hasWidgets(node)) {
-      const cloneElements = clone.querySelectorAll('*');
-      copies.set(node, clone);
-      node.querySelectorAll('*').forEach((source, index) => copies.set(source, cloneElements[index]));
-    }
-    const sourceElements = node.querySelectorAll(backgrounds);
-    const cloneElements = clone.querySelectorAll(backgrounds);
+    let clone = node.cloneNode(true);
+    const copies = new Map([[node, clone]]);
+    const cloneElements = clone.querySelectorAll('*');
+    node.querySelectorAll('*').forEach((source, index) => copies.set(source, cloneElements[index]));
+    const widgets = ChatGPTInteractive.hasWidgets(node);
+    const disclosures = ChatGPTDisclosures.has(node);
+    if (groups.visual) ChatGPTPresentation.capture(copies);
+    const descendants = selector => node.matches(selector) ? [node, ...node.querySelectorAll(selector)] : [...node.querySelectorAll(selector)];
+    const sourceElements = descendants(groups.visual ? backgrounds + ',[data-d-component="box"],[data-d-component="image"],[data-d-component="icon"]' : backgrounds);
+    const sourceImgs = descendants('img');
+    const sourceCanvases = descendants('canvas');
+    const sourceSvgs = descendants('svg');
     function replaceMedia(source, element, replacement) {
-      element.replaceWith(replacement);
-      if (copies.size) copies.set(source, replacement);
+      if (element.dataset.exportLayout) replacement.dataset.exportLayout = element.dataset.exportLayout;
+      if (element === clone) clone = replacement;
+      else element.replaceWith(replacement);
+      copies.set(source, replacement);
     }
-    const sourceImgs = Array.from(node.querySelectorAll('img'));
-    const cloneImgs = Array.from(clone.querySelectorAll('img'));
-    await mapLimit(sourceImgs, 4, async (srcImg, i) => {
+    // Decorative graphics can be hidden from the accessibility tree and
+    // still be visible. Keep only decorative wrappers around the actual image.
+    function showGraphic(source) {
+      if (!groups.visual) return;
+      for (let el = source; el && el !== node; el = el.parentElement) {
+        if (el.matches('[inert],[hidden],.sr-only,[role=toolbar],nav,form')) break;
+        if (el.getAttribute('aria-hidden') === 'true' && !el.textContent.trim() &&
+            getComputedStyle(el).display !== 'none') copies.get(el)?.removeAttribute('aria-hidden');
+      }
+    }
+    clone.querySelectorAll('picture source').forEach(source => source.remove());
+    await mapLimit(sourceImgs, 4, async srcImg => {
       signal.throwIfAborted();
       onProgress();
-      const cloneImg = cloneImgs[i];
+      const cloneImg = copies.get(srcImg);
       try {
         const base64 = await imageElementToBase64(srcImg, signal);
         if (base64) {
+          showGraphic(srcImg);
           cloneImg.setAttribute('src', base64);
+          cloneImg.removeAttribute('data-srcset');
           cloneImg.removeAttribute('srcset');
           cloneImg.removeAttribute('data-src');
           cloneImg.removeAttribute('data-original');
@@ -607,64 +642,81 @@
       }
     });
 
-    const sourceCanvases = Array.from(node.querySelectorAll('canvas'));
-    const cloneCanvases = Array.from(clone.querySelectorAll('canvas'));
-    for (let i = 0; i < Math.min(sourceCanvases.length, cloneCanvases.length); i++) {
-      const dataUrl = canvasElementToDataUrl(sourceCanvases[i]);
+    for (const sourceCanvas of sourceCanvases) {
+      const dataUrl = canvasElementToDataUrl(sourceCanvas);
       if (dataUrl) {
         const image = document.createElement('img');
         image.src = dataUrl;
-        image.alt = sourceCanvases[i].getAttribute('aria-label') || 'Belge veya gorsel onizlemesi';
+        image.alt = sourceCanvas.getAttribute('aria-label') || 'Belge veya gorsel onizlemesi';
         image.setAttribute('data-export-canvas-image', 'true');
-        replaceMedia(sourceCanvases[i], cloneCanvases[i], image);
+        replaceMedia(sourceCanvas, copies.get(sourceCanvas), image);
       } else {
-        replaceMedia(sourceCanvases[i], cloneCanvases[i], makeMediaPlaceholder(sourceCanvases[i], 'Belge onizlemesi'));
+        replaceMedia(sourceCanvas, copies.get(sourceCanvas), makeMediaPlaceholder(sourceCanvas, 'Belge onizlemesi'));
       }
     }
 
-    const sourceSvgs = Array.from(node.querySelectorAll('svg'));
-    const cloneSvgs = Array.from(clone.querySelectorAll('svg'));
-    for (let i = 0; i < Math.min(sourceSvgs.length, cloneSvgs.length); i++) {
-      const dataUrl = svgElementToDataUrl(sourceSvgs[i]);
-      if (!dataUrl) continue;
-      const image = document.createElement('img');
-      image.src = dataUrl;
-      image.alt = sourceSvgs[i].getAttribute('aria-label') || 'Diyagram';
-      image.setAttribute('data-export-svg-image', 'true');
-      replaceMedia(sourceSvgs[i], cloneSvgs[i], image);
-    }
-
-    for (let i = 0; i < Math.min(sourceElements.length, cloneElements.length); i++) {
-      signal.throwIfAborted();
-      const sourceElement = sourceElements[i];
-      const cloneElement = cloneElements[i];
-      if (!cloneElement || !clone.contains(cloneElement)) continue;
-      let background = '';
-      try { background = getComputedStyle(sourceElement).backgroundImage || ''; } catch (_) {}
-      const match = background.match(/^url\(["']?(.+?)["']?\)$/);
-      if (!match) continue;
-      const rect = sourceElement.getBoundingClientRect?.();
-      if (!rect || rect.width < 80 || rect.height < 80) continue;
-      try {
-        onProgress();
-        const dataUrl = await imageToBase64(match[1], signal);
+    for (const svg of sourceSvgs) {
+      if (svg.parentElement?.closest('svg')) continue;
+      if (groups.visual) {
+        const tiny = Math.max(svg.viewBox?.baseVal?.width || 0, svg.getBoundingClientRect().width) < 80;
+        if (tiny && (!svg.closest(ChatGPTPresentation.selector + ',figure') ||
+            svg.closest('[role=toolbar],nav,form,[role=checkbox],button:not([data-d-component])'))) continue;
+        const image = ChatGPTVisualIcons.render(svg);
+        if (image) {
+          showGraphic(svg);
+          replaceMedia(svg, copies.get(svg), image);
+        }
+      } else {
+        const dataUrl = svgElementToDataUrl(svg);
         if (!dataUrl) continue;
         const image = document.createElement('img');
         image.src = dataUrl;
-        image.alt = sourceElement.getAttribute('aria-label') || 'Arka plan gorseli';
-        image.setAttribute('data-export-background-image', 'true');
-        cloneElement.style.backgroundImage = 'none';
+        image.alt = svg.getAttribute('aria-label') || 'Diyagram';
+        image.setAttribute('data-export-svg-image', 'true');
+        replaceMedia(svg, copies.get(svg), image);
+      }
+    }
+
+    await mapLimit(sourceElements, 4, async sourceElement => {
+      signal.throwIfAborted();
+      const cloneElement = copies.get(sourceElement);
+      if (!clone.contains(cloneElement) || sourceElement.matches('img,svg,canvas')) return;
+      let background = '';
+      try { background = getComputedStyle(sourceElement).backgroundImage || ''; } catch (_) {}
+      const match = background.match(/url\(["']?([^"']+?)["']?\)/);
+      if (!match) return;
+      const rect = sourceElement.getBoundingClientRect();
+      if (!groups.visual && (rect.width < 80 || rect.height < 80)) return;
+      try {
+        onProgress();
+        const dataUrl = await imageToBase64(match[1], signal);
+        if (!dataUrl) return;
+        const image = document.createElement('img');
+        image.src = dataUrl;
+        image.alt = sourceElement.getAttribute('aria-label') || '';
+        image.dataset.exportBackgroundImage = 'true';
+        if (groups.visual && rect.width && rect.height) {
+          const hint = { width: rect.width, height: rect.height, fit: getComputedStyle(sourceElement).backgroundSize === 'contain' ? 'contain' : 'cover' };
+          if (rect.width > 120) {
+            hint.ratio = rect.width / rect.height;
+            delete hint.height;
+          }
+          image.dataset.exportLayout = JSON.stringify(hint);
+          if (Math.max(rect.width, rect.height) <= 48) image.dataset.exportIcon = 'color';
+        }
+        showGraphic(sourceElement);
         cloneElement.prepend(image);
       } catch (_) {}
-    }
+    });
     // Transform controls only after image/canvas replacement has finished using
     // the original source-to-clone element order.
     signal.throwIfAborted();
-    if (copies.size) {
+    if (widgets) {
       // All panels in one message, including those mounted later, share the same ID sequence.
       const capture = (panel) => cloneWithBase64Images(panel, signal, onProgress, groups);
       await ChatGPTInteractive.flatten(node, copies, capture, () => ++groups.count);
     }
+    if (disclosures) await ChatGPTDisclosures.capture(node, clone, copies, signal);
     return clone;
   }
 
@@ -769,16 +821,17 @@
       const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id') || block.closest('[data-turn-key]')?.getAttribute('data-turn-key');
       if (!historyNodeIds.has(block)) historyNodeIds.set(block, `node-${++historyNodeSequence}`);
       const key = id ? `message:${id}` : turnId && extractionRoot === turn ? `turn:${turnId}:${role}` : historyNodeIds.get(block);
-      const interactive = ChatGPTInteractive.hasWidgets(extractionRoot);
+      const interactive = ChatGPTInteractive.hasWidgets(extractionRoot) || ChatGPTDisclosures.has(extractionRoot);
+      const groups = { count: 0, visual: includeApps };
       const apps = includeApps && role === 'assistant' ? ChatGPTAppCapture.within(extractionRoot) : [];
       const visibleText = role === 'user' || !id ? block.textContent.trim() : undefined;
       let source = extractionRoot;
       if (interactive) {
         // Only one widget may temporarily switch its mounted panel at a time.
-        widgetQueue = widgetQueue.then(() => cloneWithBase64Images(extractionRoot, signal, notify));
+        widgetQueue = widgetQueue.then(() => cloneWithBase64Images(extractionRoot, signal, notify, groups));
         source = await widgetQueue;
-      } else if (extractionRoot.querySelector(mediaSelector)) {
-        source = await cloneWithBase64Images(extractionRoot, signal, notify);
+      } else if (extractionRoot.querySelector(mediaSelector) || (includeApps && extractionRoot.querySelector(ChatGPTPresentation.selector))) {
+        source = await cloneWithBase64Images(extractionRoot, signal, notify, groups);
       }
       signal.throwIfAborted();
       const html = sanitizeExtractedHtml(source.outerHTML);
@@ -852,7 +905,7 @@
     if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
     if (!globalThis.ChatGPTHistory) throw new Error('Uzantıyı ve ChatGPT sekmesini yenileyin. Sohbet yükleyicisi bulunamadı.');
     const canvas = includeApps ? { open: ChatGPTAppCapture.openCanvas() } : null;
-    const theme = document.documentElement.classList.contains('dark') ||
+    const theme = document.documentElement.dataset.theme === 'dark' || document.documentElement.classList.contains('dark') ||
       getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
     if (canvas?.open.length && /^\/canvas(?:\/|$)/.test(location.pathname) && !getMessageBlocks().length) {
       return { title: document.title || 'Canvas', theme, messages: [{ role: 'assistant', html: '', apps: canvas.open }] };

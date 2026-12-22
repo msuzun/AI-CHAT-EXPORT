@@ -1,6 +1,6 @@
 {
   "name": "chat-export-for-chatgpt",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Export ChatGPT conversations to PDF",
   "scripts": {
     "build": "node scripts/build.mjs",

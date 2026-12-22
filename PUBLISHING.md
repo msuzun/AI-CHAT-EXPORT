@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.6.0
+# Yayın rehberi — 1.7.0
 
 ## Paketler
 
-- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.6.0-chromium.zip` kullanın.
-- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.6.0-firefox.zip` kullanın.
-- `dist/chat-export-for-chatgpt-1.6.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.7.0-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.7.0-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.7.0-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -51,6 +51,12 @@ Resmi yönergeler: [Chrome](https://developer.chrome.com/docs/webstore/publish/)
 Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgeleri](https://developer.apple.com/documentation/safariservices/packaging-and-distributing-safari-web-extensions-with-app-store-connect).
 
 ## İncelemeci notları
+
+### 1.7.0 — Kartlar, galeriler ve açılır konu listeleri
+
+Etkileşimli HTML, desteklenen yanıt kartlarının sütunlarını, hizasını, renklerini ve görsel oranlarını korur. Yatay galerideki görseller büyütülebilir. Tanınan konu panellerinde kapalı başlıklar geçici olarak açılır. Görevlerin sayısı ve işaretleri doğrulanır, kaynak panelin başlangıç görünümü geri yüklenir. Kaydedilen dosyada her bölümün ve panelin sayaçları birlikte güncellenir.
+
+Ölçümler yalnızca izin verilen sayısal değerler, renkler ve düzen özellikleriyle sınırlıdır. Sayfanın stil dosyaları ve uygulama betikleri kopyalanmaz. Yeni izin gerekmez.
 
 ### 1.6.0 — Tek HTML seçeneği ve hızlı sohbet okuma
 

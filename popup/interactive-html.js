@@ -6,7 +6,68 @@
     'math mrow mi mo mn mtext mfrac msub msup msubsup msqrt mroot mover munder munderover mtable mtr mtd mspace semantics').split(' ');
   const messageAttrs = ['class', 'href', 'src', 'alt', 'title', 'dir', 'lang', 'colspan', 'rowspan', 'start', 'reversed', 'open',
     ...('interactive group kind active control multiple value min max step progress checklist count reset task task-row action slide total panel heading ' +
-      'attachment whitespace').split(' ').map(key => 'data-export-' + key)];
+      'attachment whitespace ui layout icon topic subcount strip width track background-image').split(' ').map(key => 'data-export-' + key)];
+
+  // Apply typed, bounded measurements only after the chat HTML has been
+  // sanitized. Page-provided CSS, URLs and event handlers never get replayed.
+  function applyLayout(element) {
+    const raw = element.dataset.exportLayout;
+    if (!raw) return;
+    element.removeAttribute('data-export-layout');
+    let spec;
+    try { spec = JSON.parse(raw); } catch { return; }
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return;
+    const style = element.style;
+    const valid = (n, max, min = 0) => Number.isFinite(n) && n >= min && n <= max;
+    const size = (property, n, max = 96, min = 0) => {
+      if (valid(n, max, min)) style[property] = n + 'px';
+    };
+    const track = element.hasAttribute('data-export-track');
+    if (!track && valid(spec.columns, 12, 1) && Number.isInteger(spec.columns)) {
+      element.dataset.columns = String(spec.columns);
+      style.setProperty('--columns', spec.columns);
+    }
+    if (!track && /^(row|column)$/.test(spec.direction)) {
+      style.display = 'flex';
+      style.flexDirection = spec.direction;
+      if (spec.wrap === true) style.flexWrap = 'wrap';
+    }
+    const align = /^(center|start|end|flex-start|flex-end|stretch|baseline)$/;
+    if (align.test(spec.align)) style.alignItems = spec.align;
+    if (align.test(spec.justify) || /^(space-between|space-around|space-evenly)$/.test(spec.justify)) style.justifyContent = spec.justify;
+    if (spec.grow === true) style.flex = '1 1 0%';
+    if (spec.clip === true) style.overflow = 'hidden';
+    size('rowGap', spec.y);
+    size('columnGap', spec.x);
+    size('marginTop', spec.before);
+    size('marginBottom', spec.after);
+    for (const side of ['Top', 'Left', 'Right', 'Bottom']) size('padding' + side, spec['pad' + side]);
+    size('width', spec.width, 1024);
+    if (valid(spec.percent, 100)) style.width = spec.percent + '%';
+    size('height', spec.height, 1200);
+    if (valid(spec.ratio, 16, 0.05)) style.aspectRatio = String(spec.ratio);
+    if (/^(contain|cover)$/.test(spec.fit)) style.objectFit = spec.fit;
+    if (spec.width || spec.percent || spec.height) style.flexShrink = '0';
+    size('borderRadius', spec.radius, 9999);
+    size('fontSize', spec.font, 64, 10);
+    size('lineHeight', spec.line, 96, 10);
+    if (/^(center|end|right|justify)$/.test(spec.text)) style.textAlign = spec.text;
+    const weight = ({ normal: 400, medium: 500, semibold: 600, bold: 700 })[spec.weight] || Number(spec.weight);
+    if (valid(weight, 900, 100)) style.fontWeight = weight;
+    for (const color of ['ink','surface','edge']) {
+      if (!/^rgba?\([\d., ]{5,48}\)$/.test(spec[color])) continue;
+      style.setProperty('--source-' + color, spec[color]);
+      element.setAttribute('data-' + color, '');
+    }
+    if (spec.bar === true && valid(spec.percent, 100)) {
+      element.dataset.bar = '';
+      element.setAttribute('role', 'meter');
+      element.setAttribute('aria-valuemin', '0');
+      element.setAttribute('aria-valuemax', '100');
+      element.setAttribute('aria-valuenow', String(spec.percent));
+      element.setAttribute('aria-label', spec.percent + '%');
+    }
+  }
 
   // A fresh allowlist keeps host IDs, signed image URLs, form state, page styles
   // and arbitrary data attributes out of the portable document and its preview.
@@ -16,6 +77,7 @@
       ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, FORBID_CONTENTS: ['script', 'style', 'iframe', 'template', 'form', 'textarea', 'object', 'svg'],
     });
     for (const element of fragment.querySelectorAll('*')) {
+      applyLayout(element);
       if (!element.matches('a')) element.removeAttribute('href');
       if (!element.matches('img')) element.removeAttribute('src');
       if (element.hasAttribute('class')) {
@@ -136,6 +198,7 @@
     root.lang = opts.labelLanguage === 'en' ? 'en' : 'tr';
     root.dataset.theme = ['light', 'dark'].includes(data.theme) ? data.theme :
       matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    root.dataset.originalTheme = root.dataset.theme;
     const header = document.createElement('header');
     const heading = document.createElement('h1');
     heading.textContent = withContentDateStamp(data.title || appName, opts);
@@ -222,6 +285,7 @@
     header.append(offline, search, theme);
     function setTheme(value) {
       root.dataset.theme = value;
+      root.classList.toggle('source-colors', value === root.dataset.originalTheme);
       theme.replaceChildren(icon(value === 'dark' ? 'sun' : 'moon'));
     }
     setTheme(root.dataset.theme);
@@ -375,7 +439,82 @@
       box.addEventListener('lostpointercapture', event => { if (event.target === box) stop(); });
     }
 
+    function gallery(cards) {
+      const box = make('section', 'gallery');
+      const rail = make('div', 'rail');
+      rail.tabIndex = 0;
+      rail.setAttribute('role', 'group');
+      rail.setAttribute('aria-label', tr('Kaydırılabilir kartlar', 'Scrollable cards'));
+      const prev = button('prev', tr('Önceki kart', 'Previous card'), 'prev');
+      const next = button('next', tr('Sonraki kart', 'Next card'), 'next');
+      const initial = cards.findIndex(card => card.dataset.exportActive === 'true');
+      cards[0].before(box);
+      box.append(rail, prev, next);
+      cards.forEach((card, index) => {
+        card.querySelector(':scope > [data-export-heading]')?.remove();
+        const width = Number(card.dataset.exportWidth);
+        if (width >= 60 && width <= 1024) card.style.setProperty('--tile-width', width + 'px');
+        card.setAttribute('aria-label', (index + 1) + ' / ' + cards.length);
+        revealCard.set(card, () => move(index));
+        rail.append(card);
+      });
+      function offset(i) { return cards[i].offsetLeft - cards[0].offsetLeft; }
+      function move(i) {
+        rail.scrollLeft = offset(Math.max(0, Math.min(i, cards.length - 1)));
+        refresh();
+      }
+      function refresh() {
+        prev.hidden = rail.scrollLeft <= 2;
+        next.hidden = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 2;
+      }
+      function step(delta) {
+        if (delta < 0) move(cards.findLastIndex((_, i) => offset(i) < rail.scrollLeft - 2));
+        else {
+          const i = cards.findIndex((_, i) => offset(i) > rail.scrollLeft + 2);
+          move(i < 0 ? cards.length - 1 : i);
+        }
+      }
+      prev.onclick = () => step(-1);
+      next.onclick = () => step(1);
+      rail.addEventListener('scroll', refresh, { passive: true });
+      rail.onkeydown = event => {
+        if (event.target.closest('input,summary,select,textarea,a')) return;
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          event.preventDefault();
+          step(event.key === 'ArrowRight' ? 1 : -1);
+        }
+      };
+      // Touch devices use native horizontal scrolling and scroll snapping.
+      let drag;
+      rail.ondragstart = event => event.preventDefault();
+      rail.onpointerdown = event => {
+        if (event.pointerType !== 'mouse' || event.button || event.target.closest('a,input,summary,select,[data-export-task-row]')) return;
+        drag = { x: event.clientX, left: rail.scrollLeft };
+      };
+      rail.onpointermove = event => {
+        if (!drag || !(event.buttons & 1)) return;
+        const distance = event.clientX - drag.x;
+        if (Math.abs(distance) < 6 && !rail.classList.contains('dragging')) return;
+        rail.classList.add('dragging');
+        if (event.isTrusted) rail.setPointerCapture(event.pointerId);
+        rail.scrollLeft = drag.left - distance;
+      };
+      rail.onpointerup = rail.onpointercancel = rail.onlostpointercapture = () => {
+        rail.classList.remove('dragging');
+        drag = null;
+      };
+      const watch = new ResizeObserver(() => {
+        if (rail.clientWidth && initial > 0 && !rail.dataset.ready) move(initial);
+        if (rail.clientWidth) rail.dataset.ready = 'true';
+        refresh();
+      });
+      watch.observe(rail);
+      for (const item of cards) watch.observe(item);
+      move(Math.max(0, initial));
+    }
+
     function widget(cards, tabs) {
+      if (!tabs && cards[0].dataset.exportStrip === 'true') return gallery(cards);
       const box = make('section', tabs ? 'tabs' : 'carousel');
       cards[0].before(box);
       const controls = make('div', 'controls');
@@ -481,6 +620,10 @@
         .filter(el => el.closest('[data-export-checklist]') === card);
       const items = owned('[data-export-task-row] input[data-export-control=checkbox]');
       if (!items.length) return;
+      const topics = owned('details[data-export-topic]').map(section => ({
+        label: section.querySelector('[data-export-subcount]'),
+        tasks: items.filter(item => section.contains(item)),
+      }));
       const counters = owned('[data-export-count]');
       // Original progress widgets keep their own labels and values within a card.
       const meters = owned('[data-export-progress]:not([data-export-interactive])');
@@ -493,6 +636,11 @@
       }
       function update() {
         const done = items.filter(item => item.checked && !item.indeterminate).length;
+        for (const { label, tasks } of topics) {
+          if (!label) continue;
+          const complete = tasks.filter(task => task.checked && !task.indeterminate).length;
+          label.textContent = label.textContent.replace(/^\d+\s*\/\s*\d+/, complete + '/' + tasks.length);
+        }
         for (const count of counters) count.textContent = done + '/' + items.length;
         for (const meter of meters) {
           meter.dataset.exportValue = done;
@@ -513,6 +661,18 @@
     }
 
     function restoreWidgets(message, index) {
+      for (const section of message.querySelectorAll('section[data-export-topic]')) {
+        const topic = make('details');
+        topic.dataset.exportTopic = 'true';
+        topic.open = section.dataset.exportActive === 'true';
+        const heading = section.querySelector(':scope > [data-export-heading]');
+        if (!heading) continue;
+        const summary = make('summary');
+        summary.append(...heading.childNodes);
+        heading.remove();
+        topic.append(summary, ...section.childNodes);
+        section.replaceWith(topic);
+      }
       const groups = new Map();
       for (const card of message.querySelectorAll('section[data-export-kind]')) {
         const kind = card.dataset.exportKind;
@@ -634,19 +794,61 @@
     closeZoom.onclick = () => zoom.close();
     zoom.onclick = event => { if (event.target === zoom) zoom.close(); };
     root.append(zoom);
+    function enlarge(image) {
+      const scope = image.closest('.gallery,[data-export-ui=grid],[data-export-ui=card],.carousel,.msg-content');
+      const album = Array.from(scope.querySelectorAll('img:not([data-export-icon])'));
+      let selected = album.indexOf(image);
+      const prev = button('prev', tr('Önceki görsel', 'Previous image'), 'prev');
+      const next = button('next', tr('Sonraki görsel', 'Next image'), 'next');
+      const photo = make('img');
+      const caption = make('div', 'image-caption');
+      zoom.replaceChildren(photo, caption, prev, next, closeZoom);
+      function show(i) {
+        selected = Math.max(0, Math.min(i, album.length - 1));
+        photo.src = album[selected].src;
+        photo.alt = album[selected].alt;
+        caption.textContent = [album.length > 1 ? (selected + 1) + ' / ' + album.length : '', photo.alt].filter(Boolean).join(' · ');
+        prev.hidden = selected === 0;
+        next.hidden = selected === album.length - 1;
+      }
+      prev.onclick = () => show(selected - 1);
+      next.onclick = () => show(selected + 1);
+      zoom.onkeydown = e => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          show(selected + (e.key === 'ArrowRight' ? 1 : -1));
+        }
+      };
+      show(selected);
+      zoom.showModal();
+      closeZoom.focus();
+    }
     messages.forEach((message, index) => {
       restoreWidgets(message, index);
       const content = message.querySelector('.msg-content');
       content.querySelectorAll('pre').forEach(codeBlock);
       for (const image of content.querySelectorAll('img')) {
-        if (image.closest('a[href]')) continue;
+        if (image.dataset.exportIcon === 'mono' && /^data:image\/svg\+xml;base64,[a-z\d+/=]+$/i.test(image.src)) {
+          const glyph = make('span');
+          glyph.dataset.exportIcon = 'mono';
+          glyph.style.maskImage = 'url("' + image.src + '")';
+          if (image.alt) {
+            glyph.setAttribute('role', 'img');
+            glyph.setAttribute('aria-label', image.alt);
+          }
+          image.replaceWith(glyph);
+          continue;
+        }
+        if (image.matches('[data-export-icon]') || image.closest('a[href]')) continue;
         const open = button('zoom', image.alt || tr('Görseli büyüt', 'Enlarge image'));
         image.replaceWith(open);
         open.replaceChildren(image);
-        open.onclick = () => {
-          zoom.replaceChildren(closeZoom, image.cloneNode());
-          zoom.showModal();
-        };
+        if (image.style.width) {
+          open.style.width = image.style.width;
+          open.style.flexShrink = '0';
+          image.style.width = '100%';
+        }
+        open.onclick = () => enlarge(image);
       }
       if (!message.matches('.meta')) message.append(copyControl(content, false));
     });
@@ -709,7 +911,7 @@
   width:100%; height:100%; position:relative; isolation:isolate; container-type:inline-size;
 }
 .reader[data-theme=dark] {
-  color-scheme:dark; --bg:#212121; --fg:#ececec; --muted:#aaa; --soft:#303030; --hover:#3b3b3b; --line:#424242; --link:#8ac2ff;
+  color-scheme:dark; --bg:#000; --fg:#ececec; --muted:#cdcdcd; --soft:#1c1c1c; --hover:#303030; --line:#404040; --link:#8ac2ff;
 }
 * {box-sizing:border-box}
 [hidden],template {display:none!important}
@@ -812,7 +1014,66 @@ button[data-export-reset] {display:flex;max-width:100%;margin:12px auto 0;paddin
 dialog {border:1px solid var(--line);border-radius:18px;color:var(--fg);background:var(--bg);padding:0;max-width:96vw;max-height:94vh}
 dialog::backdrop {background:rgba(0,0,0,.68)}
 .zoom img {display:block;max-height:88vh;max-width:94vw}
-.zoom button {position:absolute;top:10px;right:10px;background:var(--bg);border:1px solid var(--line)}
+.zoom button[data-action=close] {position:absolute;top:10px;right:10px;background:var(--bg);border:1px solid var(--line)}
+.zoom {max-height:94vh;position:fixed}
+.zoom .image-caption {padding:12px 18px;text-align:center;font-size:14px}
+.zoom .image-caption:empty {display:none}
+.gallery,.rail {position:relative;min-width:0;max-width:100%}
+.gallery {margin:14px 0}
+.rail {display:flex;overflow-x:auto;gap:12px;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+.rail::-webkit-scrollbar {display:none}
+.rail.dragging {cursor:grabbing;user-select:none;scroll-snap-type:none}
+.rail>[data-export-slide] {flex:0 0 min(88%,var(--tile-width,265px));padding:0;scroll-snap-align:start;min-width:0}
+.rail>[data-export-slide]>[data-export-ui=card] {margin:0;height:100%}
+.rail [data-action=zoom] {width:100%}
+:is(.gallery,.zoom)>button:is([data-action=prev],[data-action=next]) {position:absolute;top:50%;transform:translateY(-50%);border-radius:50%;box-shadow:0 1px 8px #0003;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+:is(.gallery,.zoom)>[data-action=prev] {left:8px}
+:is(.gallery,.zoom)>[data-action=next] {right:8px}
+[data-export-ui] {max-width:100%;min-width:0}
+[data-export-ui=card] {display:flex;flex-direction:column;gap:12px;margin:18px 0;padding:16px;background:var(--soft);border:1px solid var(--line);border-radius:18px;font-size:15px;line-height:1.45}
+[data-export-ui=card] :is(p,h1,h2,h3,h4,figure),[data-export-ui=grid]>[data-export-ui=card],[data-export-ui=card] [data-export-ui=card] {margin:0}
+[data-export-ui=card] :is([data-export-ui=caption],[data-export-count]) {display:block;color:var(--muted);font-size:14px}
+[data-export-ui=row] {display:flex;align-items:center;gap:10px}
+[data-export-ui=row]>:last-child:is([data-export-count],[data-export-ui=caption]) {margin-inline-start:auto}
+[data-export-ui=box] {display:flex;flex-direction:column}
+[data-export-ui=divider] {display:block;height:1px;flex-shrink:0;background:var(--line)}
+[data-export-ui=grid],[data-columns] {display:grid;grid-template-columns:repeat(var(--columns,2),minmax(0,1fr));gap:10px}
+[data-export-ui=grid]>* {min-width:0}
+[data-export-ui=grid]>[data-export-ui=box]:not([data-surface]) {background:var(--soft);border-radius:12px;padding:12px}
+[data-export-ui=table] table {display:table;width:100%;margin:0}
+[data-export-ui=table] {overflow-x:auto;margin:16px 0}
+[data-export-ui=badge] {display:inline-flex;align-items:center;padding:2px 8px;line-height:1.4;border-radius:999px;background:var(--hover);font-size:13px}
+[data-export-track] {display:block!important;width:100%!important}
+[data-export-ui=card] img,[data-export-ui=grid] img {display:block}
+[data-action=zoom] {max-width:100%;min-width:0}
+[data-export-icon] {display:inline-block;flex:none;vertical-align:middle;max-width:100%;object-fit:contain}
+.msg-content img[data-export-icon] {border-radius:0}
+[data-export-icon=mono] {mask:center/contain no-repeat;background:currentColor;width:1.2em;height:1.2em}
+[data-export-ui=box]:has(>[data-export-icon]:only-child) {align-items:center;justify-content:center}
+[data-export-checklist][data-export-ui=card] [data-export-task-row] {border:0;padding:0;min-height:27px;gap:10px}
+[data-export-checklist] [data-export-task-row]>div:empty {display:none}
+[data-export-checklist] input[type=checkbox]:not([role=switch]) {appearance:none;border:1.5px solid color-mix(in srgb,var(--fg) 40%,transparent);border-radius:50%;background:transparent}
+[data-export-checklist] input[type=checkbox]:checked {background:var(--fg);border-color:var(--fg);color:var(--bg)}
+[data-export-checklist] input[type=checkbox]:checked:before {content:'';display:block;width:5px;height:10px;border:solid var(--bg);border-width:0 2px 2px 0;transform:translate(6px,2px) rotate(45deg)}
+[data-export-checklist] [data-export-progress] {margin:0}
+[data-export-checklist] progress {margin:0;height:8px;background:var(--hover)}
+[data-export-checklist] progress::-webkit-progress-bar {background:var(--hover)}
+[data-export-checklist] [data-export-reset] {margin:0;width:100%}
+details[data-export-topic] {margin:0;padding:0;border:none;border-radius:0;overflow:visible}
+details[data-export-topic] summary {display:flex;flex-direction:column;position:relative;list-style:none;gap:3px;padding:1px 28px 1px 0}
+details[data-export-topic] summary::-webkit-details-marker {display:none}
+details[data-export-topic] summary:after {content:'';width:7px;height:7px;position:absolute;right:5px;top:40%;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+details[data-export-topic][open] summary:after {transform:rotate(225deg)}
+details[data-export-topic][open] summary {margin-bottom:4px}
+details[data-export-topic] [data-export-subcount] {font-size:14px;color:var(--muted)}
+details[data-export-topic] [data-export-task-row]+[data-export-task-row] {margin-top:7px}
+[data-surface] {background:var(--hover)}
+[data-edge] {border:1px solid var(--line)}
+.reader.source-colors [data-surface],.reader [data-bar][data-surface] {background-color:var(--source-surface)}
+.reader.source-colors [data-ink] {color:var(--source-ink)}
+.reader.source-colors [data-edge] {border-color:var(--source-edge)}
+@container(max-width:640px) {[data-columns]:not([data-columns="1"],[data-columns="2"],[data-columns="3"]) {--columns:2!important}}
+@container(max-width:480px) {[data-columns="3"]:has([data-export-ui=card]) {--columns:1!important}}
 .app-window[open] {width:1200px;height:90vh;display:flex;flex-direction:column}
 iframe {display:block;width:100%;flex:1;min-height:0;border:0;background:#fff;color-scheme:light}
 @container(max-width:820px) {aside {position:absolute;inset:0 auto 0 0;width:min(310px,95cqw);box-shadow:0 8px 14px #0002}}

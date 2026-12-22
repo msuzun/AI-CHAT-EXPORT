@@ -27,6 +27,10 @@ Sağ tık menüsünün dili **Ayarlar → Arayüz dili → Kaydet** seçimiyle d
 4. Slaytları oklarla, sürükleyerek, dokunarak veya doğrudan sayfa seçerek değiştirin. Sekmeler, sayısal sürgüler, kod kopyalama ve görsel büyütme de dosya içinde çalışır.
 5. Görevi kutusuna veya satırına tıklayarak işaretleyin. Görev kartının sayacı ve ilerleme çubuğu güncellenir. Karttaki sıfırlama düğmesi yalnızca o kartın seçimlerini temizler. Arama simgesi, kapalı bölümler dahil mesajlarda arama yapar. Ay simgesiyle temayı değiştirebilirsiniz.
 
+**Kartlar ve görseller** için uzantı, desteklenen bileşenlerin sütun sayısını, boşluklarını, yazı boyutunu, renklerini ve çubuk uzunluklarını alır. Galerilerde yana kaydırın veya okları kullanın. Büyütülen görseller arasında klavyenin yön tuşlarıyla da gezebilirsiniz.
+
+**Açılır konu listelerinde** uzantı, bölüm sayılarının kart toplamıyla eşleştiği desteklenen panellerin başlıklarını sırayla açar ve önceki durumuna döndürür. Görevleri işaretlemez. İndirilen dosyada bir görevi değiştirdiğinizde hem bölüm sayacı hem de kartın toplamı ve ilerleme çubuğu güncellenir. Bölümü kapatıp açtığınızda işaretler korunur. Dosya yeniden açıldığında dışa aktarma anındaki duruma döner.
+
 **Uygulamalar** için kaydedilmiş dosyada **Kod** ile kaynağı inceleyip yalnızca güvendiğiniz örneklerde **Çalıştır** düğmesini kullanın. Uygulama dosya açılırken veya uzantının önizlemesinde çalışmaz. Her çalıştırma ayrı bir tarayıcı çerçevesinde başlar. **Yeniden başlat** uygulamayı sıfırlar. Sohbet ve görev değişiklikleri yalnızca açık kopyada kalır. Orijinal sohbet, hatırlatıcılar ve dış hizmetler değiştirilmez.
 
 Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etkin sohbet dalından çözülebilen Canvas düzenlemelerini kullanır. HTML, JavaScript ve React (JSX/TSX) desteklenir. Gerektiğinde React, React DOM ve Tailwind stilleri için yerel kod dosyaya eklenir. Başka npm paketleri, uzaktaki dosyalar, oturum ve sunucu gerektiren işlemler çevrimdışı çalışmayabilir. Erişilemeyen bir çerçevenin veya kısmen yüklü bir editörün tam kaynak kodu çıkarılamaz. Kaydedilmiş HTML, aynı konuşmaya yeni bir yapay zekâ yanıtı ekleyemez.
@@ -51,6 +55,8 @@ Uzantı görünen uygulama kodunu, okunabilen yerel HTML önizlemelerini ve etki
 - PDF ve diğer statik biçimler tüm bölümleri açık gösterir. Etkileşimli HTML, etkin slayt ve sekme ile seçimlerin başlangıç durumunu korur. Aynı mesajın alternatif yanıtları arasında geçiş yapılmaz.
 
 ## Sınırlar
+
+Kart görünümü, dışa aktarma anında okunabilen renk ve boyutlardan oluşturulur. Tarayıcı genişliği, yazı tipleri ve tema değiştikçe yerleşim farklılaşabilir. Sohbetin dışındaki kenar çubuğu ve yazma alanı kopyalanmaz. Sunucuya bağlı haritalar veya özel etkileşimler çevrimdışı çalışmayabilir.
 
 Bir bileşenin sayfa sayısı belirlenebildiği halde tüm sayfaları okunamıyorsa aktarım hata verir. Erişilemeyen gömülü uygulamalar, tanınmayan özel kontroller ve yalnızca bir işlem gerçekleştirildikten sonra üretilen içerikler tam olarak aktarılamayabilir.
 

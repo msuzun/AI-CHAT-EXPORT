@@ -1,17 +1,24 @@
 /** Preserve printable content and the initial state of each offline widget. */
 (function () {
   if (globalThis.ChatGPTInteractive) return;
+  const gallery = [
+    '[data-d-component="image_group"]', '[data-d-component="image-group"]', '[data-d-component="imageGroup" i]',
+    '[data-d-component="gallery"]', '[data-d-component="image_gallery"]', '[data-d-component="image_carousel"]',
+    '[data-client-defined-widget="image_group"]', '[data-client-defined-widget="image-gallery"]',
+    '[data-testid="image-gallery"]', '[data-testid="image-group"]',
+  ].join(',');
   const carousel = [
     '[aria-roledescription="carousel" i]', '[aria-roledescription="slider" i]',
     '[aria-roledescription="karusel" i]', '[aria-roledescription="döngü" i]',
-    '[data-d-component$="carousel" i]', '[data-d-component="image_group"]', '[data-d-component="slider"]',
-    '[data-carousel-root]', '[data-slider]', '[data-testid="image-gallery"]', '[data-testid="image-group"]',
+    '[data-d-component$="carousel" i]', gallery, '[data-d-component="slider"]',
+    '[data-carousel-root]', '[data-slider]',
     '[data-carousel]', '[data-slide-count]', '[data-total-slides]', '[data-testid="carousel"]', '[data-testid$="-carousel"]',
     '[data-testid="slider"]', '[data-slot="carousel"]', '.carousel', '.slider', '.swiper', '.embla', '.slick-slider', '.splide', '.snap-x',
   ].join(',');
   const slide = [
     '[aria-roledescription="slide" i]', '[aria-roledescription="slayt" i]',
     '[data-slide]:not([data-slide=prev],[data-slide=next])', '[data-d-component="slide"]', '[data-swiper-slide-index]',
+    '[data-d-component="carousel_item"]', '[data-d-component="carousel-item"]', '[data-d-component="gallery_item"]',
     '[data-slide-index]', '[data-carousel-item]', '[data-testid="slide"]', '[data-testid="carousel-item"]', '[data-testid^="carousel-item-"]',
     '[data-testid^="carousel-slide"]', '[data-slot="carousel-item"]', '.carousel-item', '.carousel-slide',
     '.slide', '.swiper-slide', '.embla__slide', '.slick-slide', '.splide__slide', '.snap-start', '.snap-center',
@@ -20,14 +27,29 @@
     '[class*="overflow-x-auto"]', '[class*="overflow-x-scroll"]', '[class*="scrollbar-none"]', '[class*="scrollbar-hide"]',
     '.overflow-auto', '.overflow-scroll', '[style*="overflow-x" i]', '[style*="overflow: auto" i]', '[style*="overflow:auto" i]',
     '[style*="overflow: scroll" i]', '[style*="overflow:scroll" i]', '[style*="scroll-snap-type" i]',
-    '[data-carousel-track]', '[data-scroll-area-viewport]', '[data-radix-scroll-area-viewport]',
+    '[data-carousel-track]', '[data-d-component="carousel_track"]', '[data-d-component="carousel-track"]',
+    '[data-scroll-area-viewport]', '[data-radix-scroll-area-viewport]',
   ].join(',');
   const tabList = '[role="tablist"],[data-slot=tabs-list]';
   const tabTrigger = '[role="tab"],[data-slot=tabs-trigger]';
   const tabPanel = '[role="tabpanel"],[data-slot=tabs-content]';
   const disclosure = 'button[aria-expanded][aria-controls]:not([aria-haspopup])';
   const selector = [carousel, slide, trackHint, tabList, disclosure, 'details', ChatGPTTasks.selector].join(',');
-  const hasWidgets = root => !!root.querySelector(selector) || ChatGPTTasks.hasTextTasks(root);
+  // ChatGPT also renders ordinary divs with opaque class names for horizontal
+  // rails. Limit style reads to plausible containers; a rail is never clicked.
+  const containers = 'div,section,ul,ol,figure,[role=list]';
+  function horizontalViewport(el) {
+    if (el.childElementCount < 2 && !el.firstElementChild?.childElementCount) return false;
+    const style = getComputedStyle(el);
+    return /^(auto|scroll)$/.test(style.overflowX) && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2;
+  }
+  function hasWidgets(root) {
+    if (root.querySelector(selector) || ChatGPTTasks.hasTextTasks(root)) return true;
+    for (const el of root.querySelectorAll(containers)) {
+      if (horizontalViewport(el)) return true;
+    }
+    return false;
+  }
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const label = (el) => (el?.getAttribute('aria-label') || el?.title || el?.textContent || '').trim();
   const media = 'img,canvas,video,svg[viewBox]';
@@ -42,12 +64,29 @@
     }
   }
 
-  function section(body, heading, { kind, group, active, index, total }) {
+  // Some gallery buttons provide the accessible name while their pictures
+  // are aria-hidden. Preserve those pixels when the buttons become inert.
+  function revealPictures(body) {
+    const pictures = body.matches('img') ? [body] : body.querySelectorAll('img');
+    for (const img of pictures) {
+      const button = img.closest('button,[role=button]');
+      if (!img.alt && button) img.alt = (button.getAttribute('aria-label') || button.title || '').trim();
+      img.removeAttribute('aria-hidden');
+      img.closest('picture')?.removeAttribute('aria-hidden');
+      if (button && body.contains(button)) reveal(button, body);
+    }
+  }
+
+  function section(body, heading, { kind, group, active, index, total, strip, width }) {
     const card = document.createElement('section');
     card.dataset.exportInteractive = 'true';
     card.dataset.exportKind = kind;
     card.dataset.exportGroup = group;
     if (active) card.dataset.exportActive = 'true';
+    if (strip) {
+      card.dataset.exportStrip = 'true';
+      if (width >= 60 && width <= 1024) card.dataset.exportWidth = Math.round(width);
+    }
     if (index) {
       card.dataset.exportSlide = index;
       card.dataset.exportTotal = total;
@@ -58,10 +97,17 @@
     title.dataset.exportHeading = 'true';
     title.textContent = heading;
     reveal(body, body.parentElement);
-    // A clickable slide can itself be a button. Preserve its contents, not its behavior.
+    if (index) revealPictures(body);
     card.append(title, '\n');
-    if (body.matches('button,[role=button]')) card.append(...body.childNodes);
-    else card.append(body);
+    if (body.matches('button,[role=button]')) {
+      const wrapper = document.createElement('div');
+      for (const attr of body.attributes) {
+        if (attr.name.startsWith('data-export-')) wrapper.setAttribute(attr.name, attr.value);
+      }
+      wrapper.append(...body.childNodes);
+      body = wrapper;
+    }
+    card.append(body);
     card.append('\n');
     return card;
   }
@@ -99,32 +145,63 @@
 
   const pageCount = /^(?:(?:slide|page|slayt|sayfa|görsel|resim|image|item)\s*)?(\d+)\s*(?:\/|of)\s*(\d+)$/iu;
   const pageNav = '[data-pagination],.pagination,.swiper-pagination,[data-testid*="pagination"],[data-slot=pagination]';
-  const slidesOutside = 'pre, code, table, nav, [role=toolbar], [role=tablist], [role=listbox]';
+  const slidesOutside = 'pre, code, table, nav, form, [role=toolbar], [role=tablist], [role=listbox], [role=radiogroup], [role=menu]';
+  const cardRoot = [slide, '[data-d-component=card]', '[data-d-component=checklist]', 'article', 'li', '[role=listitem]'].join(',');
+  const trackSelector = '[data-carousel-track],[data-d-component=carousel_track],[data-d-component=carousel-track],.carousel-inner,.swiper-wrapper,.embla__container,.snap-x';
+  const image = 'img,picture,canvas,[data-d-component=image],[data-d-component=photo]';
+  const isImage = el => el.matches(image) || !!el.querySelector(image);
 
-  function unmarkedCards(track, scrollOnly = false) {
-    let row = track;
-    // Scroll container → optional inner flex row → cards.
-    for (let depth = 0; depth < 2 && row.childElementCount === 1; depth++) {
-      const child = row.firstElementChild;
-      if (!child.matches('div,ul,ol,section,[role=list]') || !child.childElementCount) break;
-      if (!child.matches('.flex,.inline-flex,.grid,ul,ol,[role=list],[data-carousel-track]') &&
-          !/(flex|grid)/.test(getComputedStyle(child).display)) break;
-      row = child;
+  // A gallery inside a card belongs to that card. Only a transparent track
+  // wrapper (for instance a .snap-x under an ARIA carousel) shares its owner.
+  function withinTrack(el, root) {
+    for (let parent = el.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (parent.matches(cardRoot) || (parent.matches(carousel) && !parent.matches(trackSelector))) return false;
     }
-    return Array.from(row.children).filter(el =>
-      !el.matches(pageNav + ',' + slidesOutside + ',[aria-hidden=true]:empty,script,style') &&
-      (scrollOnly || !el.matches('button,[role=button]') || el.querySelector('img,picture,canvas')) &&
-      !pageCount.test(el.textContent.trim()) && hasContent(el));
+    return true;
+  }
+
+  function cardCandidates(row) {
+    return Array.from(row.children).filter(el => {
+      if (el.matches(pageNav + ',' + slidesOutside + ',script,style,template,[role=tab],[role=option]')) return false;
+      if (el.matches('[aria-hidden=true]:empty') && !isImage(el)) return false;
+      if (el.matches(cardRoot)) return true;
+      if (el.matches('button,[role=button]') && !isImage(el)) return false;
+      if (pageCount.test(el.textContent.trim()) && !isImage(el)) return false;
+      return hasContent(el);
+    });
+  }
+
+  function unmarkedCards(viewport) {
+    // Nested galleries can have several anonymous wrappers, a heading and
+    // sibling pagination controls. Never split the text inside a single card.
+    let items = cardCandidates(viewport);
+    for (let depth = 0; depth < 5; depth++) {
+      const cards = items.filter(el => el.matches(cardRoot));
+      if (cards.length >= 2) return cards;
+      const images = items.filter(isImage);
+      if (images.length >= 2 && viewport.matches(gallery)) return images;
+      const child = items.length === 1 ? items[0] :
+        viewport.matches(gallery) && images.length === 1 ? images[0] :
+        items.find(el => el.matches('[data-d-component=row],' + trackSelector) && el.childElementCount >= 2);
+      if (!child?.matches(containers) || child.matches(cardRoot + ',' + carousel)) break;
+      const inner = cardCandidates(child);
+      if (!inner.length) break;
+      if (inner.length > 1 && !child.matches('[data-d-component=row],.flex,.inline-flex,.grid,ul,ol,[role=list],' + trackSelector) &&
+          !/(flex|grid)/.test(getComputedStyle(child).display) &&
+          !inner.every(el => el.matches(cardRoot) || isImage(el))) break;
+      items = inner;
+    }
+    return items;
   }
 
   function slidesOf(root) {
     const nodes = Array.from(root.querySelectorAll(slide)).filter((el) =>
       !el.matches('.swiper-slide-duplicate,.slick-cloned,.splide__slide--clone,[data-clone=true]') &&
-      !root.contains(el.parentElement.closest(slide)));
+      withinTrack(el, root));
     if (nodes.length) return nodes;
-    const track = root.querySelector('[data-carousel-track],.carousel-inner,.swiper-wrapper,.embla__container,.snap-x') ||
-      root.querySelector(trackHint) || root;
-    return unmarkedCards(track);
+    const inner = Array.from(root.querySelectorAll(trackSelector + ',' + trackHint)).find(el =>
+      withinTrack(el, root) && !el.matches(cardRoot + ',' + slidesOutside));
+    return unmarkedCards(inner || root);
   }
 
   function position(el) {
@@ -157,12 +234,14 @@
   function selectedSlide(slides, root) {
     const selected = slides.find((el) => el.matches('[aria-current=true],[aria-current=page],[aria-selected=true],[data-state=active],.swiper-slide-active,.slick-current'));
     if (selected) return selected;
-    const visible = slides.filter((el) => !el.matches('[hidden],[aria-hidden=true],[inert]'));
+    const allowed = slides.filter((el) => !el.matches('[hidden],[aria-hidden=true],[inert]'));
+    const painted = allowed.filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    const visible = painted.length ? painted : allowed;
     // Native scroll-snap carousels may only expose the position of their track.
     if (visible.length < 2) return visible[0];
     let track = visible[0].parentElement;
     while (track && track !== root && !track.scrollLeft) track = track.parentElement;
-    if (!track?.scrollLeft) return visible[0];
+    if (!track || (!track.scrollLeft && !isHorizontalRow(visible))) return visible[0];
     const bounds = track.getBoundingClientRect();
     const start = getComputedStyle(track).direction === 'rtl' ? 'right' : 'left';
     const distance = (el) => Math.abs(el.getBoundingClientRect()[start] - bounds[start]);
@@ -229,6 +308,14 @@
     if (!originals.length || !Number.isSafeInteger(total) || total < 1) incomplete();
     const pages = new Map();
     const allMounted = originals.length === total;
+    // DIL can render a gallery as an ordinary photo grid. Leave that matrix
+    // available to the layout pass and the reader's image viewer.
+    const parent = originals[0].parentElement;
+    if (allMounted && root.matches(gallery) && parent.matches('[data-d-component=grid]') &&
+        !horizontalViewport(parent) && !initial.controls.next && !initial.controls.prev && !initial.controls.pages.size) {
+      revealPictures(copies.get(root));
+      return;
+    }
     const oneBased = allMounted && originals.every((el) => Number(el.dataset.slideIndex) >= 1);
     let active = initial.index || 1;
     if (originals.length === 1 && (!initial.total || !initial.index) &&
@@ -278,45 +365,69 @@
       if (navigated && root.isConnected && location.href === url) await goTo(initial.index);
     }
     if (pages.size !== total) incomplete();
-    installSlides(root, originals, copies, pages, group, active);
+    // Server-paged decks show one panel at a time. A mounted gallery can
+    // instead show several adjacent cards and remember the first visible one.
+    const strip = allMounted && total > 1 && (root.matches(gallery) || showsMultiple(originals, root));
+    installSlides(root, originals, copies, pages, group, active, strip);
     copies.get(root).querySelectorAll('.slick-cloned,.swiper-slide-duplicate,.splide__slide--clone,[data-clone=true]').forEach((el) => el.remove());
     const { pages: dots, prev, next } = initial.controls;
     for (const control of [initial.status, prev, next, ...dots.values()]) copies.get(control)?.remove();
   }
 
-  function installSlides(root, originals, copies, pages, group, active) {
+  function installSlides(root, originals, copies, pages, group, active, strip) {
     const total = pages.size;
     const first = copies.get(originals[0]);
     if (!first?.parentElement || !copies.has(root)) incomplete();
     const anchor = document.createComment('slides');
     first.before(anchor);
+    first.parentElement.dataset.exportTrack = 'true';
     reveal(first.parentElement, copies.get(root).parentElement);
+    const widths = new Map();
+    if (strip) {
+      for (const source of originals) widths.set(copies.get(source), source.getBoundingClientRect().width);
+    }
     for (const node of originals) copies.get(node).remove();
     for (let i = 1; i <= total; i++) {
       const body = pages.get(i);
       if (!hasContent(body)) incomplete();
-      anchor.before(section(body, i + ' / ' + total, { kind: 'carousel', group, active: i === active, index: i, total }));
+      anchor.before(section(body, i + ' / ' + total, {
+        kind: 'carousel', group, active: i === active, index: i, total, strip, width: widths.get(body),
+      }));
     }
     anchor.remove();
+  }
+
+  function isHorizontalRow(cards) {
+    if (cards.length < 2) return false;
+    const first = cards[0].getBoundingClientRect();
+    if (!first.width) return false;
+    // Vertically stacked or overlapping full-size panels are page sliders.
+    // Require all cards to share a line, excluding genuine multi-row grids.
+    return cards.slice(1).every(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && Math.abs(rect.left - first.left) > first.width / 2 &&
+        (Math.abs(rect.top - first.top) < 3 || (rect.top < first.bottom && rect.bottom > first.top));
+    });
+  }
+
+  function showsMultiple(cards, viewport) {
+    return cards[0].getBoundingClientRect().width < viewport.getBoundingClientRect().width * 0.96 &&
+      isHorizontalRow(cards);
   }
 
   // Some horizontally scrolling answer strips have no carousel ARIA roles or
   // arrows. Only copy their already-mounted children. Never click inferred UI.
   function flattenScrollStrip(track, copies, nextGroup) {
-    if (track.closest(slidesOutside) || track.querySelector('table,pre,' + tabList)) return;
-    const cards = unmarkedCards(track, true);
+    if (track.closest(slidesOutside) || track.querySelector('table,pre,' + tabList + ',[role=listbox],[role=radiogroup]')) return;
+    const cards = unmarkedCards(track);
     if (cards.length < 2 || cards.some(el => !copies.get(el)?.parentElement)) return;
     const style = getComputedStyle(track);
     const snap = /^(x|inline|both)/.test(style.scrollSnapType);
-    if (!snap) {
-      if (!/^(auto|scroll)$/.test(style.overflowX) || track.scrollWidth <= track.clientWidth + 2) return;
-      // A table or a wide vertical list is scrollable too, but is not a pager.
-      const first = cards[0].getBoundingClientRect();
-      if (!first.width || !cards.some(el => Math.abs(el.getBoundingClientRect().left - first.left) > first.width / 2)) return;
-    }
+    if (!snap && (!horizontalViewport(track) || !isHorizontalRow(cards))) return;
+    const strip = showsMultiple(cards, track);
     const active = cards.indexOf(selectedSlide(cards, track)) + 1 || 1;
     const pages = new Map(cards.map((card, i) => [i + 1, copies.get(card)]));
-    installSlides(track, cards, copies, pages, nextGroup(), active);
+    installSlides(track, cards, copies, pages, nextGroup(), active, strip);
   }
 
   async function flattenTabs(list, root, copies, capture, url, group) {
@@ -403,16 +514,19 @@
     for (const item of root.querySelectorAll(slide)) {
       if (!item.closest(carousel) && !item.parentElement.closest(slide)) widgets.add(item.parentElement);
     }
-    for (const track of root.querySelectorAll(trackHint)) {
-      if (track.closest(carousel) || widgets.has(track) || track.querySelector([carousel, slide, trackHint].join(','))) continue;
-      flattenScrollStrip(track, copies, nextGroup);
+    for (const viewport of root.querySelectorAll(trackHint + ',' + containers)) {
+      if (widgets.has(viewport) || (!viewport.matches(trackHint) && !horizontalViewport(viewport))) continue;
+      const outer = viewport.parentElement?.closest(carousel);
+      if (outer && widgets.has(outer) && withinTrack(viewport, outer)) continue;
+      if (viewport.querySelector(slide + ',' + tabList) || viewport.querySelector(trackHint)) continue;
+      flattenScrollStrip(viewport, copies, nextGroup);
     }
     for (const widget of Array.from(widgets).reverse()) {
       if (widget.matches(tabList)) await flattenTabs(widget, root, copies, capture, url, nextGroup());
       else {
         // A scroll-snap track inside a carousel belongs to the same widget.
         const outer = widget.parentElement?.closest(carousel);
-        if (outer && widgets.has(outer) && !outer.contains(widget.parentElement.closest(slide))) continue;
+        if (outer && widgets.has(outer) && withinTrack(widget, outer) && widget.matches(trackSelector)) continue;
         await flattenCarousel(widget, copies, capture, url, nextGroup());
       }
     }
