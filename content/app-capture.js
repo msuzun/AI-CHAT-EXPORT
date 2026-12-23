@@ -87,13 +87,13 @@
     } catch (_) { return ''; }
   }
 
-  function collect(root, outsideConversation) {
+  function collect(root, outsideConversation, isActive) {
     const result = [];
     const seen = new Set();
     const selector = scope + ',iframe';
     const candidates = root.matches?.(selector) ? [root] : root.querySelectorAll(selector);
     for (const container of candidates) {
-      if (container.closest(ignored) || (outsideConversation && container.closest(conversation))) continue;
+      if ((isActive && !isActive(container)) || container.closest(ignored) || (outsideConversation && container.closest(conversation))) continue;
       if (container !== root && root.contains(container.parentElement?.closest(scope))) continue;
       const marked = container.matches(scope);
       if (outsideConversation && !marked) continue;
@@ -147,6 +147,6 @@
 
   globalThis.ChatGPTAppCapture = {
     within: node => collect(node, false),
-    openCanvas: () => collect(document, true),
+    openCanvas: isActive => collect(document, true, isActive),
   };
 })();

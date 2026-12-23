@@ -1,12 +1,14 @@
 # Chat Export for ChatGPT — Privacy policy
 
-Updated 23 December 2026 for version 1.7.1.
+Updated 23 December 2026 for version 1.7.2.
 
 Chat Export for ChatGPT is an independent browser extension, not affiliated with, sponsored by or endorsed by OpenAI. ChatGPT and OpenAI are trademarks of OpenAI. The service name identifies compatibility; this statement does not grant trademark permission.
 
 ## Information accessed and purpose
 
 When you request an export, the extension reads conversation text, roles, titles, message identifiers, available timestamps, attachments and images on supported ChatGPT pages. It may scroll the page to load older messages. Selected/batch export may navigate the current ChatGPT tab to conversation links already available on that site.
+
+To distinguish the last exported conversation from a newly opened one in the same tab, the extension keeps the last conversation identifier or path and its message identifiers in tab memory. The next successful export replaces these identifiers. Reloading or closing the page clears them.
 
 The extension may request conversation information, your current session information and media from ChatGPT/OpenAI endpoints, using the session you already have. Authentication information is held in memory for the operation, not intentionally persisted by the extension. Images may also be fetched from their original source URLs. These network requests are needed to retrieve the content you chose to export; they are not analytics or advertising requests.
 

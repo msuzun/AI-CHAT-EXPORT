@@ -1,10 +1,10 @@
-# Yayın rehberi — 1.7.1
+# Yayın rehberi — 1.7.2
 
 ## Paketler
 
-- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.7.1-chromium.zip` kullanın.
-- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.7.1-firefox.zip` kullanın.
-- `dist/chat-export-for-chatgpt-1.7.1-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
+- Chrome ve Edge için `dist/chat-export-for-chatgpt-1.7.2-chromium.zip` kullanın.
+- Firefox masaüstü 140+ için `dist/chat-export-for-chatgpt-1.7.2-firefox.zip` kullanın.
+- `dist/chat-export-for-chatgpt-1.7.2-source.zip` kaynak incelemesi ve yeniden derleme içindir. Bu dosyayı mağazaya uzantı paketi olarak yüklemeyin.
 
 Node.js 22 LTS veya daha yeni kararlı LTS sürümüyle yeniden üretme:
 
@@ -51,6 +51,10 @@ Resmi yönergeler: [Chrome](https://developer.chrome.com/docs/webstore/publish/)
 Safari ayrı paketleme ve Apple incelemesi gerektirir: [Apple dağıtım belgeleri](https://developer.apple.com/documentation/safariservices/packaging-and-distributing-safari-web-extensions-with-app-store-connect).
 
 ## İncelemeci notları
+
+### 1.7.2 — Sohbet geçişinden sonra güncel önizleme
+
+Sekme yenilenmeden sohbet değiştirildiğinde uzantı, gizli kalmış konuşmaları atlar ve yeni konuşmanın yüklenmesini bekler. Aktarım sırasında başka bir sohbete geçilirse eski sonuç önizlemeye veya panoya gönderilmez. Bu kontrol sağ tık menüsünde ve uzantı penceresinde ortaktır. Yeni izin gerekmez.
 
 ### 1.7.1 — Mesaj sırası ve etkileşimli kartlar
 

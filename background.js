@@ -74,14 +74,16 @@ function conversationUrl(url) {
   return parsed.href;
 }
 
+function assertConversation(url, expectedUrl) {
+  if (!url || conversationUrl(url) !== expectedUrl) throw new Error('Sohbet değişti. Aktarım durduruldu.');
+}
+
 async function extractChat(tabId, siteId, includeApps, expectedUrl) {
-  const response = await sendToChat(tabId, { action: 'EXTRACT_CHAT', siteId, includeApps });
+  const response = await sendToChat(tabId, { action: 'EXTRACT_CHAT', siteId, includeApps, expectedUrl });
   if (response?.error) throw Object.assign(new Error(response.error), { code: response.code });
   const data = response?.data;
   if (!data?.messages?.length) throw new Error('Bu sayfada sohbet içeriği bulunamadı.');
-  if (expectedUrl && (!data.currentUrl || conversationUrl(data.currentUrl) !== expectedUrl)) {
-    throw new Error('Sohbet değişti. Aktarım durduruldu.');
-  }
+  assertConversation(data.currentUrl, expectedUrl);
   return data;
 }
 
@@ -140,9 +142,16 @@ function filterDataByDateRange(data, rangeStart, rangeEnd) {
 }
 
 async function collectChats(tabId, siteId, scope, selectedBatchItems, includeApps) {
-  if (scope === 'current') return { chats: [await extractChat(tabId, siteId, includeApps)], total: 1 };
-
   const { url: originalUrl } = await Ext.tabs.get(tabId);
+  if (!originalUrl || PlatformManager.getPlatform(originalUrl)?.id !== siteId) throw new Error('ChatGPT sekmesi bulunamadı.');
+  if (scope === 'current') {
+    // The same tab can host many conversations without a page reload.
+    const expectedUrl = conversationUrl(originalUrl);
+    const chat = await extractChat(tabId, siteId, includeApps, expectedUrl);
+    const verifySource = async () => assertConversation((await Ext.tabs.get(tabId)).url, expectedUrl);
+    return { chats: [chat], total: 1, verifySource };
+  }
+
   const urls = scope === 'all'
     ? await getChatLinks(tabId, siteId, originalUrl)
     : uniqueChatLinks(siteId, selectedBatchItems.map(item => item.href));
@@ -171,13 +180,15 @@ async function collectChats(tabId, siteId, scope, selectedBatchItems, includeApp
   return { chats, total: urls.length };
 }
 
-async function openExportPreview(payload) {
+async function openExportPreview(payload, verifySource) {
   const token = `${Date.now()}_${crypto.randomUUID()}`;
   const key = PREVIEW_KEY_PREFIX + token;
   // Store large media only once. A small tab index lets cleanup avoid reading
   // every exported conversation whenever any browser tab closes.
   await Ext.storage.local.set({ [key]: { ...payload, _savedAt: Date.now() } });
   try {
+    // Saving a large payload can take long enough for another navigation.
+    await verifySource?.();
     const preview = await Ext.windows.create({
       url: Ext.runtime.getURL(`popup/preview.html?token=${encodeURIComponent(token)}`),
       type: 'popup', width: 1200, height: 860,
@@ -218,7 +229,7 @@ async function runExport(request) {
   try {
     const settings = await ExportSettings.load();
     const exportOptions = resolveOptions(settings, request.exportOptions);
-    const { chats, total } = await collectChats(tabId, siteInfo.id, scope, selectedBatchItems, format === 'html');
+    const { chats, total, verifySource } = await collectChats(tabId, siteInfo.id, scope, selectedBatchItems, format === 'html');
     const previewChats = chats.map(chat =>
       filterDataByDateRange(chat, exportOptions.dateRangeStart, exportOptions.dateRangeEnd)
     );
@@ -230,8 +241,11 @@ async function runExport(request) {
       ? 'The date range was skipped for conversations without timestamps.'
       : 'Tarih bilgisi olmayan sohbetlerde tarih filtresi atlandı.');
     const payload = { format, appName: siteInfo.name, scope, previewChats, infoText: notices.join(' '), exportOptions };
-    if (clipboard) return { ok: true, payload };
-    await openExportPreview(payload);
+    if (clipboard) {
+      await verifySource?.();
+      return { ok: true, payload };
+    }
+    await openExportPreview(payload, verifySource);
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error.message || 'Dışa aktarma başarısız oldu.' };

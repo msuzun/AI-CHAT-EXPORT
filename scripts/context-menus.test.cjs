@@ -83,13 +83,18 @@ test('all five right-click and popup formats use identical extraction and previe
   const previews = [];
   const reads = [];
   const tab = { id: 1, url: 'https://chatgpt.com/c/example' };
+  let current = tab;
   const saved = { defaultFormat: 'interactive', defaultMessageFilter: 'assistant', defaultLabelLanguage: 'en',
     defaultDateStampMode: 'both', defaultSyntaxHighlight: false };
   Ext.storage.sync.get = async defaults => ({ ...defaults, ...saved });
   Ext.scripting = { executeScript: async () => assert.fail('already loaded scripts were re-injected') };
+  Ext.tabs.get = async id => {
+    assert.equal(id, tab.id);
+    return current;
+  };
   Ext.tabs.sendMessage = async (id, msg) => {
     reads.push({ id, ...msg });
-    return { data: { messages: [{ role: 'assistant', html: 'Answer' }] } };
+    return { data: { currentUrl: current.url, messages: [{ role: 'assistant', html: current.url }] } };
   };
   Ext.storage.local.set = async values => Object.assign(stored, values);
   Ext.runtime.getURL = path => 'chrome-extension://test/' + path;
@@ -107,14 +112,18 @@ test('all five right-click and popup formats use identical extraction and previe
   assert.equal(popup.formatSelect.value, 'html');
   assert.equal(popup.interactiveHint.hidden, false);
   for (const format of ['pdf', 'markdown', 'word', 'html', 'txt']) {
-    await Ext.contextMenus.onClicked.listener({ menuItemId: 'ai_chat_export_' + format }, tab);
+    // The popup still holds the tab snapshot from before the route change.
+    const expectedUrl = 'https://chatgpt.com/c/' + format;
+    current = { id: tab.id, url: expectedUrl + '?model=test#message' };
+    await Ext.contextMenus.onClicked.listener({ menuItemId: 'ai_chat_export_' + format }, current);
     popup.formatSelect.value = format;
     await popup.exportBtn.onclick();
     assert.equal(popup.success.textContent, 'Önizleme penceresi açıldı.', popup.error.textContent);
-    const expected = { id: tab.id, action: 'EXTRACT_CHAT', siteId: 'chatgpt', includeApps: format === 'html' };
+    const expected = { id: tab.id, action: 'EXTRACT_CHAT', siteId: 'chatgpt', includeApps: format === 'html', expectedUrl };
     assert.deepEqual(reads.splice(0), [expected, expected]);
     assert.equal(previews.length, 2);
     assert.equal(previews[0].format, format);
+    assert.equal(previews[0].previewChats[0].messages[0].html, current.url);
     assert.deepEqual(previews[0].exportOptions, exportOptions);
     assert.deepEqual(previews.shift(), previews.shift());
   }

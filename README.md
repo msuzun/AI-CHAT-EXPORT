@@ -13,7 +13,7 @@ ChatGPT sohbetlerini PDF, Markdown, Word, etkileşimli HTML ve düz metin olarak
 
 ## Kullanım
 
-Sohbeti açın, yanıtın tamamlanmasını bekleyin ve uzantıdan biçimi seçip dışa aktarın. Önizleme, mesaj filtresi, pano ve toplu dışa aktarma seçenekleri korunmuştur. Toplu aktarım, sayfada yüklenmiş sohbet bağlantılarına bağlıdır.
+Sohbeti açın, yanıtın tamamlanmasını bekleyin ve uzantıdan biçimi seçip dışa aktarın. Aynı sekmede sohbet değiştirdiğinizde sayfayı yenilemeniz gerekmez. Aktarım sırasında başka bir sohbete geçerseniz uzantı eski işlemi durdurur. Yeni sohbeti dışa aktarmak için aktarımı yeniden başlatın. Toplu aktarım, sayfada yüklenmiş sohbet bağlantılarına bağlıdır.
 
 Sağ tık menüsü ve uzantı penceresi beş biçimde de aynı aktarım işlevini kullanır. Tek HTML seçeneği **Etkileşimli HTML (.html)** biçimidir. Eski HTML tercihlerinin ikisi de otomatik olarak bu seçeneğe taşınır. Önceden indirilen dosyaları yeni kontrollerle kullanmak için sohbeti yeniden aktarın.
 

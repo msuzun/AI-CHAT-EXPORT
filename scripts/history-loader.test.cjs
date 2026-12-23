@@ -52,6 +52,30 @@ function liveWindow(...indices) {
   return indices.map(i => ({ ...turn(i), id: 'message-' + i, _turnIndex: null }));
 }
 
+test('a new transcript replaces the previous window even when the URL and scroller stay put', async () => {
+  const f = fixture();
+  f.chat.scrollHeight = f.chat.clientHeight;
+  f.chat.scrollTop = 0;
+  const oldRoot = {}, newRoot = {};
+  let reads = 0;
+  const result = await f.collect(() => {
+    const old = ++reads === 1;
+    return { root: old ? oldRoot : newRoot, messages: old ? liveWindow(5, 6) : liveWindow(1, 2), anchor: f.anchor };
+  });
+  assert.deepEqual(Array.from(result.messages), liveWindow(1, 2));
+});
+
+test('a route change cancels pending work even when the user immediately navigates back', async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  const work = f.collect(() => {
+    controller.abort(new Error('route changed'));
+    return new Promise(() => {});
+  }, null, null, controller.signal);
+  await assert.rejects(work, /route changed/);
+  assert.ok(f.cleaned());
+});
+
 test('a late reply belongs immediately after its prompt even in an upward scroll window', async () => {
   const f = fixture();
   const result = await f.collect(() => ({

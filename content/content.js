@@ -289,23 +289,91 @@
     return role === 'assistant' ? block.getAttribute('data-transcript-key') || '' : '';
   }
 
-  function getMessageBlocks() {
-    const root = document.querySelector('[data-transcript-hidden="false"] [data-thread-find-target="conversation"]') ||
-      document.querySelector('[data-thread-find-target="conversation"]:not([data-transcript-hidden="true"] *)') ||
-      document.querySelector('[data-turn-transcript="live"]')?.closest('[data-mcp-app-scroll-host]') ||
-      document.querySelector('main') || document;
-    const excluded = 'nav, aside, form, [data-transcript-hidden="true"], [data-open="false"][inert], [data-turn-response]:not([data-turn-response="answer"])';
+  const inactive = '[hidden],[inert],[aria-hidden="true"],[data-transcript-hidden="true"],[data-state="inactive"]';
+  function isActive(node) {
+    if (node.closest(inactive)) return false;
+    // A cached thread can still have data-transcript-hidden="false" inside
+    // a hidden route outlet. Off-screen virtualized rows are still valid.
+    for (let el = node; el; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.contentVisibility === 'hidden') return false;
+    }
+    return true;
+  }
+
+  function generatingAnswer() {
+    return Array.from(document.querySelectorAll('[data-testid="stop-button"]')).some(isActive);
+  }
+
+  function messageId({ id, block, extractionRoot }) {
+    return id || block.getAttribute('data-message-id') || extractionRoot.getAttribute('data-message-id') ||
+      block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '';
+  }
+
+  // Remember identities only, never message content. React can replace the
+  // URL and title before unmounting the old turns, even in the same <main>.
+  let lastThread;
+  function activeThread(route, positions) {
+    const candidates = Array.from(document.querySelectorAll('[data-thread-find-target="conversation"]')).filter(isActive);
+    if (!candidates.length) {
+      for (const host of document.querySelectorAll('[data-mcp-app-scroll-host]')) {
+        if (host.querySelector('[data-turn-transcript="live"]') && isActive(host)) candidates.push(host);
+      }
+    }
+    if (!candidates.length) candidates.push(...Array.from(document.querySelectorAll('main')).filter(isActive));
+    if (!candidates.length) candidates.push(document.body);
+
+    let best, mismatch = false;
+    for (const root of candidates) {
+      const owner = root.closest('[data-conversation-id]')?.dataset.conversationId;
+      if (route.id && owner && owner !== route.id) {
+        mismatch = true;
+        continue;
+      }
+      let blocks = getMessageBlocks(root);
+      if (!blocks.length) continue;
+      const ids = blocks.map(messageId);
+      const verified = ids.some(id => positions.has(id));
+      // During a crossfade both sets of turns may share one root. Known
+      // old IDs must not be merged as extra DOM-only replies into the new chat.
+      if (lastThread && lastThread.key !== route.key) {
+        blocks = blocks.filter((_, i) => !lastThread.ids.has(ids[i]) || positions.has(ids[i]));
+        if (!blocks.length) {
+          mismatch = true;
+          continue;
+        }
+      }
+      if (!verified) {
+        if (positions.size && blocks.some(({ block }) =>
+          block.matches('[data-accepted-prompt-id],[data-message-id]') || block.querySelector('[data-accepted-prompt-id]'))) {
+          mismatch = true;
+          continue;
+        }
+        // On a first switch or an ID-less page the URL can precede all
+        // useful identity signals. Only defer a recently changed route.
+        if (!(route.id && owner) && Date.now() - changedAt < 1500 &&
+            (!lastThread || !ids.some(Boolean))) continue;
+      }
+      const score = (verified ? 4 : 0) + (owner && owner === route.id ? 2 : 0) +
+        (root.closest('[data-transcript-hidden="false"]') ? 1 : 0);
+      if (!best || score >= best.score) best = { root, blocks, score };
+    }
+    return best || { blocks: [], mismatch };
+  }
+
+  function getMessageBlocks(root) {
+    const excluded = inactive + ', nav, aside, form, [data-turn-response]:not([data-turn-response="answer"])';
     // A turn can be a section, div or article. Take the outer container once so
     // nested role markers and sibling file cards stay part of the same turn.
     const containers = new Set();
     for (const marker of root.querySelectorAll(messageSelector)) {
       const parent = marker.parentElement?.closest(messageSelector);
-      if (marker.closest(excluded) || (parent && root.contains(parent))) continue;
+      if ((parent && root.contains(parent)) || marker.closest(excluded) || !isActive(marker)) continue;
       containers.add(marker.matches(turnSelector + ',' + transcriptSelector) ? marker : marker.closest('article') || marker);
     }
     if (!containers.size) {
       for (const node of root.querySelectorAll('article, [class*="ConversationItem"]')) {
-        if (!node.closest(excluded) && !node.parentElement?.closest('article, [class*="ConversationItem"]')) containers.add(node);
+        if (!node.closest(excluded) && !node.parentElement?.closest('article, [class*="ConversationItem"]') && isActive(node)) containers.add(node);
       }
     }
     const blocks = [];
@@ -315,12 +383,12 @@
       const transcript = turn.matches(transcriptSelector) ? [turn] :
         Array.from(turn.querySelectorAll(transcriptSelector)).filter((el) =>
           !el.closest(excluded) && !turn.contains(el.parentElement.closest(transcriptSelector)));
-      const authors = turn.matches(authorSelector) ? [turn] : turn.querySelectorAll(authorSelector);
+      const authors = turn.matches(authorSelector) ? [turn] :
+        Array.from(turn.querySelectorAll(authorSelector)).filter(el => !el.closest(excluded));
       // Older pages also use the new Markdown renderer inside an author block.
       // Its sibling attachments and the author's message ID must stay together.
       if (transcript.length && (!authors.length || turn.matches(transcriptSelector) || transcript.length > authors.length)) {
         for (const block of transcript) {
-          if (block.closest('[aria-hidden="true"],[inert],[hidden]')) continue;
           const role = block.matches(promptSelector) ? 'user' : 'assistant';
           blocks.push({ block, extractionRoot: block, turn, role, id: transcriptId(block, role) });
         }
@@ -469,7 +537,7 @@
         return { id: message.id || '', role: role === 'tool' ? 'assistant' : role, text: role === 'tool' ? '' : text, media,
           timestamp: message.create_time ? new Date(message.create_time * 1000).toISOString() : null };
       }).filter(Boolean);
-      onMessages(messages);
+      onMessages(messages, conversation.title);
       const assets = new Map();
       await mapLimit(downloads, 4, async ({ pointer, item }) => {
         signal.throwIfAborted();
@@ -765,7 +833,7 @@
   // The same DOM nodes can appear in many consecutive scroll windows.
   // Invalidate only changed turns. Never serialize the whole thread just to
   // decide whether it changed, or reuse a recycled node after its ID changes.
-  function createReader(signal, includeApps) {
+  function createReader(signal, includeApps, route, positions) {
     const cache = new WeakMap();
     const expanded = new Set();
     let previous;
@@ -785,13 +853,14 @@
       childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ['data-message-id', 'data-turn-key', 'data-turn-id', 'data-accepted-prompt-id', 'data-response-body',
         'data-state', 'aria-selected', 'aria-checked', 'aria-valuenow', 'aria-expanded', 'aria-hidden',
-        'hidden', 'inert', 'data-transcript-hidden', 'src', 'srcset', 'checked', 'value'],
+        'hidden', 'inert', 'data-transcript-hidden', 'data-conversation-id', 'class', 'style', 'src', 'srcset', 'checked', 'value'],
     });
     const onInput = event => invalidate(event.target);
     document.addEventListener('input', onInput, true);
     document.addEventListener('change', onInput, true);
 
-    async function expand(blocks) {
+    async function expand(thread) {
+      const { blocks } = thread;
       const before = expanded.size;
       for (const { block, role, extractionRoot } of blocks) {
         if (cache.has(extractionRoot) || role === 'assistant' || !(role === 'user' || block.matches(userSelector) || block.querySelector(userSelector))) continue;
@@ -804,9 +873,9 @@
           }
         }
       }
-      if (before === expanded.size) return blocks;
+      if (before === expanded.size) return thread;
       await new Promise(resolve => setTimeout(resolve, 80));
-      return getMessageBlocks();
+      return activeThread(route, positions);
     }
 
     async function read(item, notify) {
@@ -817,8 +886,7 @@
       const explicitRole = item.role || block.getAttribute('data-message-author-role') || block.getAttribute('data-turn') || block.getAttribute('data-role');
       const role = ['user', 'assistant'].includes(explicitRole) ? explicitRole :
         block.matches(userSelector) || block.querySelector(userSelector + ', [class*="user"]') ? 'user' : 'assistant';
-      const id = item.id || block.getAttribute('data-message-id') || extractionRoot.getAttribute('data-message-id') ||
-        block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '';
+      const id = messageId(item);
       const turnName = turn.getAttribute('data-testid') || '';
       const turnNumber = turnName.match(/^conversation-turn-(\d+)$/);
       const turnId = turnNumber ? turnName : turn.getAttribute('data-turn-id') || block.closest('[data-turn-key]')?.getAttribute('data-turn-key');
@@ -852,11 +920,11 @@
     async function snapshot(report) {
       if (previous?.anchor?.isConnected && previous.tail.isConnected) return previous;
       const startedAt = revision;
-      const blocks = await expand(getMessageBlocks());
+      signal.throwIfAborted();
+      const { blocks, root, mismatch } = await expand(activeThread(route, positions));
       const messages = await mapLimit(blocks, 6, (item, i) => read(item, () => report(i + 1, blocks.length)));
-      const title = document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
-        document.querySelector('[class*="ConversationTitle"]')?.textContent || 'ChatGPT Conversation';
-      const batch = { title, messages: messages.filter(Boolean), anchor: blocks[0]?.extractionRoot, tail: blocks.at(-1)?.extractionRoot };
+      const batch = { root, reset: mismatch, messages: messages.filter(Boolean),
+        anchor: blocks[0]?.extractionRoot, tail: blocks.at(-1)?.extractionRoot };
       // An image or a lazy panel can take long enough for siblings to mount.
       // Re-enumerate the next window even when its first and last nodes survived.
       if (revision === startedAt && batch.messages.length === blocks.length &&
@@ -872,7 +940,7 @@
         if (button.isConnected && /^(show less|read less|daha az göster)$/iu.test(button.textContent.trim())) button.click();
       });
     }
-    return { snapshot, dispose };
+    return { snapshot, dispose, refresh: () => invalidate(document.body) };
   }
 
   function getChatPathMatchers() { return ['/c/', '/share/']; }
@@ -903,28 +971,30 @@
     for (const app of canvas.open) add(app, last);
   }
 
-  async function extractChat(siteId, includeApps) {
+  async function extractChat(siteId, route) {
+    const { includeApps, controller, id: conversationId } = route;
     if (siteId && siteId !== 'chatgpt') throw new Error('Yalnızca ChatGPT destekleniyor.');
-    if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
+    if (generatingAnswer()) throw new Error('Yanıt oluşturuluyor. Tamamlandıktan sonra tekrar dışa aktarın.');
     if (!globalThis.ChatGPTHistory) throw new Error('Uzantıyı ve ChatGPT sekmesini yenileyin. Sohbet yükleyicisi bulunamadı.');
-    const canvas = includeApps ? { open: ChatGPTAppCapture.openCanvas() } : null;
+    const canvas = includeApps ? {} : null;
     const theme = document.documentElement.dataset.theme === 'dark' || document.documentElement.classList.contains('dark') ||
       getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
-    if (canvas?.open.length && /^\/canvas(?:\/|$)/.test(location.pathname) && !getMessageBlocks().length) {
-      return { title: document.title || 'Canvas', theme, messages: [{ role: 'assistant', html: '', apps: canvas.open }] };
-    }
-    const conversationId = location.pathname.match(/\/c\/([a-z0-9-]+)\/?$/i)?.[1];
-    const controller = new AbortController();
-    const reader = createReader(controller.signal, includeApps);
-    let api = [];
     const positions = new Map();
-    const request = extractChatGptApiMedia(conversationId, controller.signal, canvas, messages => {
+    if (canvas && /^\/canvas(?:\/|$)/.test(location.pathname) && !activeThread(route, positions).blocks.length) {
+      const apps = ChatGPTAppCapture.openCanvas(isActive);
+      if (apps.length) return { title: document.title || 'Canvas', theme, messages: [{ role: 'assistant', html: '', apps }] };
+    }
+    const reader = createReader(controller.signal, includeApps, route, positions);
+    let api = [], apiTitle;
+    const request = extractChatGptApiMedia(conversationId, controller.signal, canvas, (messages, title) => {
       api = messages;
+      apiTitle = typeof title === 'string' && title.trim();
+      reader.refresh();
       messages.forEach((m, i) => { if (m.id) positions.set(m.id, i); });
     });
     let timer;
     try {
-      const { title, messages } = await ChatGPTHistory.collect(async report => {
+      const { messages } = await ChatGPTHistory.collect(async report => {
         const batch = await reader.snapshot(report);
         batch.positions = positions;
         if (api.length && api[0].role === 'user' && api.length === batch.messages.length) {
@@ -934,7 +1004,7 @@
       }, conversationId && (async () => {
         // Only an empty page can use this path. Never cover up gaps in a DOM export.
         const apiMessages = await request;
-        if (apiMessages[0]?.role !== 'user' || document.querySelector('[data-testid="stop-button"]')) return [];
+        if (apiMessages[0]?.role !== 'user' || generatingAnswer()) return [];
         const recovered = mergeChatGptApiMedia([], apiMessages);
         return recovered.length === apiMessages.length ? recovered : [];
       }), async collected => {
@@ -942,13 +1012,28 @@
         await Promise.race([request, new Promise(resolve => {
           timer = setTimeout(resolve, 5000);
         })]);
+        controller.signal.throwIfAborted();
+        // The API may have arrived after the final DOM snapshot.
+        if (positions.size && collected.some(m => m.id && m.role === 'user') && !collected.some(m => positions.has(m.id))) {
+          const prompts = new Set(api.filter(m => m.role === 'user').map(m => m.text.trim()).filter(Boolean));
+          if (!collected.some(m => m.role === 'user' && prompts.has(m._visibleText))) {
+            throw new Error('Mesajlar açık sohbetle eşleşmedi. Sohbet yüklendikten sonra tekrar deneyin.');
+          }
+        }
         return mergeChatGptApiMedia(collected, api);
-      });
-      if (canvas) attachCanvas(messages, canvas);
+      }, controller.signal);
+      controller.signal.throwIfAborted();
+      if (canvas) {
+        canvas.open = ChatGPTAppCapture.openCanvas(isActive);
+        attachCanvas(messages, canvas);
+      }
+      lastThread = { key: route.key, ids: new Set(messages.map(m => m.id).filter(Boolean)) };
+      // <title> lives outside the observed transcript and can change last.
+      const title = apiTitle || document.title?.replace(/\s*[-–|]\s*ChatGPT$/, '').trim() ||
+        Array.from(document.querySelectorAll('[class*="ConversationTitle"]')).find(isActive)?.textContent || 'ChatGPT Conversation';
       return { title, theme, messages: messages.map(({ _historyKey, _turnIndex, _visibleText, ...message }) => message) };
     } finally {
       clearTimeout(timer);
-      controller.abort();
       reader.dispose();
       sessionToken = '';
     }
@@ -1010,20 +1095,47 @@
   }
 
   let pendingExtraction = null;
-  let capturingApps = false;
+  const currentUrl = () => canonicalizeChatUrl('chatgpt', location.href);
+  let activeUrl = currentUrl();
+  let changedAt = -Infinity;
+  function checkRoute() {
+    const url = currentUrl();
+    if (url !== activeUrl) {
+      activeUrl = url;
+      changedAt = Date.now();
+      pendingExtraction?.controller.abort(new Error('Sohbet değişti. Tekrar dışa aktarın.'));
+      pendingExtraction = null;
+    }
+    return url;
+  }
+  // Also check when receiving a request, for browsers without the Navigation API.
+  globalThis.navigation?.addEventListener('currententrychange', checkRoute);
+  window.addEventListener('popstate', checkRoute);
+
   Ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'EXTRACT_CHAT') {
-      const sourceUrl = location.href;
+      const url = checkRoute();
+      if (msg.expectedUrl && canonicalizeChatUrl('chatgpt', msg.expectedUrl) !== url) {
+        sendResponse({ error: 'Sohbet değişti. Tekrar dışa aktarın.' });
+        return;
+      }
       const includeApps = msg.includeApps === true;
-      if (pendingExtraction && capturingApps !== includeApps) {
+      if (pendingExtraction && pendingExtraction.includeApps !== includeApps) {
         sendResponse({ error: 'Diğer aktarımın tamamlanmasını bekleyin.', code: 'HISTORY_INCOMPLETE' });
         return;
       }
-      capturingApps = includeApps;
-      if (!pendingExtraction) pendingExtraction = extractChat(msg.siteId, includeApps).finally(() => { pendingExtraction = null; });
-      pendingExtraction
+      if (!pendingExtraction) {
+        const id = location.pathname.match(/\/c\/([a-z0-9-]+)\/?$/i)?.[1];
+        const job = { key: id || url, id, includeApps, controller: new AbortController() };
+        pendingExtraction = job;
+        job.promise = extractChat(msg.siteId, job).finally(() => {
+          if (pendingExtraction === job) pendingExtraction = null;
+          job.controller.abort();
+        });
+      }
+      pendingExtraction.promise
         .then((data) => {
-          if (location.href !== sourceUrl) { sendResponse({ error: 'Sohbet değişti. Tekrar dışa aktarın.' }); return; }
+          if (currentUrl() !== url) { sendResponse({ error: 'Sohbet değişti. Tekrar dışa aktarın.' }); return; }
           if (!data || !data.messages?.length) {
             sendResponse({ error: 'Bu sayfada chat icerigi bulunamadi.' });
           } else {

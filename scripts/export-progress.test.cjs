@@ -15,7 +15,7 @@ function worker() {
     },
     contextMenus: { onClicked: event() },
     scripting: { executeScript: async () => {} },
-    tabs: { onRemoved: event() },
+    tabs: { onRemoved: event(), get: async () => tab },
     windows: { create: async () => ({ tabs: [{ id: 8 }] }) },
     storage: { onChanged: event(), sync: { get: async defaults => defaults }, local: {
       get: async () => stored, set: async values => Object.assign(stored, values),
@@ -39,8 +39,8 @@ function worker() {
 }
 
 const request = { action: 'RUN_FULL_EXPORT', scope: 'current', format: 'pdf', tabId: 3, siteInfo: { id: 'chatgpt', name: 'ChatGPT' } };
-const example = { data: { messages: [{ role: 'user', html: 'Question' }] } };
 const tab = { id: 3, url: 'https://chatgpt.com/c/example' };
+const example = { data: { currentUrl: tab.url, messages: [{ role: 'user', html: 'Question' }] } };
 
 test('popup status follows the active tab and clears on a failed or completed export', async () => {
   const f = worker();
@@ -101,7 +101,7 @@ test('pre-install tabs receive scripts once and preview creation failures leave 
 
 test('clipboard and download use the same date filter and message options', async () => {
   const f = worker();
-  f.Ext.tabs.sendMessage = async () => ({ data: { messages: [
+  f.Ext.tabs.sendMessage = async () => ({ data: { currentUrl: tab.url, messages: [
     { role: 'user', html: 'Before', timestamp: '2025-12-31T12:00:00' },
     { role: 'assistant', html: 'Inside', timestamp: '2026-01-01T15:00:00' },
     { role: 'assistant', html: 'After', timestamp: '2026-01-02T12:00:00' },
@@ -118,6 +118,50 @@ test('clipboard and download use the same date filter and message options', asyn
   assert.deepEqual(preview.previewChats[0].messages.map(m => m.html), ['Inside']);
 });
 
+test('same-tab navigation rejects old or unverified responses and accepts a fresh export', async () => {
+  const f = worker();
+  const next = 'https://chatgpt.com/g/project/c/next';
+  f.Ext.tabs.get = async () => ({ url: next + '?model=test' });
+  for (const currentUrl of [tab.url, undefined, next + '#message']) {
+    f.Ext.tabs.sendMessage = async (id, msg) => {
+      assert.equal(msg.expectedUrl, next);
+      return { data: { ...example.data, currentUrl } };
+    };
+    const result = await f.send(request);
+    if (currentUrl?.startsWith(next)) {
+      assert.equal(result.ok, true);
+      assert.ok(f.stored.preview_tab_8);
+    } else {
+      assert.match(result.error, /Sohbet değişti/);
+      assert.deepEqual(Object.keys(f.stored), ['exportInProgress']);
+    }
+  }
+});
+
+test('navigation while saving a preview or preparing clipboard output discards the result', async () => {
+  const f = worker();
+  const next = 'https://chatgpt.com/c/next';
+  let url = tab.url;
+  f.Ext.tabs.get = async () => ({ url });
+  f.Ext.tabs.sendMessage = async () => example;
+  f.Ext.storage.local.set = async values => {
+    Object.assign(f.stored, values);
+    url = next;
+  };
+  const result = await f.send(request);
+  assert.match(result.error, /Sohbet değişti/);
+  assert.deepEqual(Object.keys(f.stored), ['exportInProgress']);
+  url = tab.url;
+  f.Ext.tabs.sendMessage = async () => {
+    url = next;
+    return example;
+  };
+  const clipboard = await f.send({ ...request, target: 'clipboard', format: 'markdown' });
+  assert.match(clipboard.error, /Sohbet değişti/);
+  assert.equal(clipboard.payload, undefined);
+  assert.equal((await f.status()).active, false);
+});
+
 test('all and selected chat exports deduplicate URLs, avoid reloading the current chat and restore it', async () => {
   const f = worker();
   const next = 'https://chatgpt.com/c/next';
@@ -126,9 +170,11 @@ test('all and selected chat exports deduplicate URLs, avoid reloading the curren
   let url = tab.url;
   f.Ext.tabs.get = async () => ({ url, status: 'complete' });
   f.Ext.tabs.update = async (id, change) => visits.push(url = change.url);
-  f.Ext.tabs.sendMessage = async (id, msg) => msg.action === 'EXTRACT_CHAT_LINKS'
-    ? { links: urls }
-    : { data: { ...example.data, currentUrl: url } };
+  f.Ext.tabs.sendMessage = async (id, msg) => {
+    if (msg.action === 'EXTRACT_CHAT_LINKS') return { links: urls };
+    assert.equal(msg.expectedUrl, url);
+    return { data: { ...example.data, currentUrl: url } };
+  };
   const { links } = await f.send({ action: 'GET_CHAT_LINKS', siteId: 'chatgpt', tabId: 3, originalUrl: tab.url });
   assert.deepEqual(Array.from(links), [tab.url, next]);
   for (const scope of ['selected', 'all']) {

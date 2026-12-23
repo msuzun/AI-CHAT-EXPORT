@@ -63,17 +63,18 @@
     return merged.concat(order.slice(last + 1));
   }
 
-  async function collect(snapshot, recoverEmpty, enrich) {
+  async function collect(snapshot, recoverEmpty, enrich, signal) {
     const sourceUrl = location.href;
     function checkLocation() {
+      signal?.throwIfAborted();
       if (location.href !== sourceUrl) throw failure('Sohbet değişti. Aktarım durduruldu. Doğru sohbeti açıp tekrar deneyin.');
     }
-    let scroller, saved;
+    let scroller, saved, thread;
     function restoreScroll() {
       if (!scroller) return;
       scroller.style.scrollBehavior = saved.behavior;
       // Preserve distance from the bottom when older turns have been prepended.
-      if (location.href === sourceUrl && scroller.isConnected) scroller.scrollTo({ top: Math.max(0, scroller.scrollHeight - scroller.clientHeight - saved.bottom), left: saved.left, behavior: 'instant' });
+      if (!signal?.aborted && location.href === sourceUrl && scroller.isConnected) scroller.scrollTo({ top: Math.max(0, scroller.scrollHeight - scroller.clientHeight - saved.bottom), left: saved.left, behavior: 'instant' });
     }
     const records = new Map();
     let order = [];
@@ -114,6 +115,8 @@
       const label = `Mesajlar okunuyor… ${index} / ${total}`;
       if (status.textContent !== label) status.textContent = label;
     }
+    const cancel = () => pending?.reject(signal.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
     const heartbeat = setInterval(() => {
       if (pending) {
         try { checkLocation(); } catch (error) { pending.reject(error); }
@@ -126,8 +129,22 @@
         checkLocation();
         const batch = await monitor(() => snapshot(report));
         checkLocation();
-        title = batch.title || title;
         const messages = batch.messages || [];
+        // A route can finish rendering after the URL changed. New conversation
+        // roots and replacements at rest must not append to the old window.
+        if (records.size && (batch.reset || (thread && batch.root && batch.root !== thread) ||
+            (!lastMove && messages.length && !messages.some(m => records.has(m._historyKey))))) {
+          restoreScroll();
+          scroller = null;
+          records.clear();
+          order = [];
+          lastMove = null;
+          quietSince = Date.now();
+          previousState = '';
+          title = '';
+        }
+        thread = batch.root || thread;
+        title = batch.title || title;
         // Until a turn mounts, page layout changes say nothing about chat progress.
         if (!records.size && !messages.length) {
           phase = 'waiting';
@@ -236,7 +253,7 @@
             quietSince = now;
             continue;
           } else {
-            const result = order.map((key) => records.get(key));
+            const result = covered ? messages.slice() : order.map((key) => records.get(key));
             const indexed = result.filter((m) => Number.isInteger(m._turnIndex));
             // Only a complete identity mapping can override the merged DOM
             // sequence. Never infer pairs from roles or repeated message text.
@@ -272,6 +289,7 @@
         }
       }
     } finally {
+      signal?.removeEventListener('abort', cancel);
       clearInterval(heartbeat);
       status.remove();
       restoreScroll();
